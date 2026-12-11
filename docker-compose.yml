@@ -1,4 +1,4 @@
-# Builds straight from GitHub: this file (plus .env) is all the server needs.
+# Builds straight from GitHub: this file is all the server needs (.env is optional).
 # Install and update:  docker compose up -d --build
 name: wardrobe
 
