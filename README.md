@@ -8,12 +8,11 @@ Self-hosted web app to catalogue the clothes you own and visualize outfits.
 
 Requires Docker with the Compose plugin. Cloning the repository is not necessary.
 
-1. Copy `docker-compose.yml` and `.env.example` into an empty folder on the server.
-2. Rename `.env.example` to `.env`.
-3. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new)
-   limited to this repository with **Contents: Read-only**, and put it in `.env`.
-4. Run `docker compose up -d --build`.
-5. Open `http://<server>:8080`.
+1. Copy `docker-compose.yml` into an empty folder on the server.
+2. Run `docker compose up -d --build`.
+3. Open `http://<server>:8080`.
+
+To change the port or branch, copy `.env.example` to `.env` next to it and edit.
 
 ## Update
 
