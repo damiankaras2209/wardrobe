@@ -2,6 +2,11 @@
 # Install and update:  docker compose up -d --build
 name: wardrobe
 
+# Stops with a clear message if the token is missing. Without this, Docker sends an
+# empty token and git fails with "could not read Username".
+# Note: `docker compose config` prints this value, so don't share its output.
+x-require-token: ${GIT_AUTH_TOKEN:?GIT_AUTH_TOKEN is empty. Set it in .env next to docker-compose.yml}
+
 services:
   wardrobe:
     image: wardrobe:local
