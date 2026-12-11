@@ -1,0 +1,24 @@
+# Builds straight from GitHub: this file (plus .env) is all the server needs.
+# Install and update:  docker compose up -d --build
+name: wardrobe
+
+services:
+  wardrobe:
+    image: wardrobe:local
+    build:
+      context: https://github.com/damiankaras2209/wardrobe.git#${WARDROBE_REF:-main}
+      pull: true # also pick up base image security updates
+      secrets:
+        - GIT_AUTH_TOKEN # needed while the repository is private
+    restart: unless-stopped
+    ports:
+      - "${WARDROBE_PORT:-8080}:80"
+    volumes:
+      - wardrobe-data:/data # database and photos, survives rebuilds
+
+volumes:
+  wardrobe-data:
+
+secrets:
+  GIT_AUTH_TOKEN:
+    environment: GIT_AUTH_TOKEN
