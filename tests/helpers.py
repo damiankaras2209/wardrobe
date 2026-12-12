@@ -7,7 +7,7 @@ import uuid
 from PIL import Image
 
 
-def call(base, method, path, body=None, fields=None, photo=None):
+def call(base, method, path, body=None, fields=None, photo=None, field="photo"):
     headers, data = {}, None
     if body is not None:
         data, headers = json.dumps(body).encode(), {"Content-Type": "application/json"}
@@ -17,7 +17,7 @@ def call(base, method, path, body=None, fields=None, photo=None):
         for k, v in (fields or {}).items():
             parts += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
         if photo is not None:
-            parts += (f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="x.bin"\r\n'
+            parts += (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="x.bin"\r\n'
                       "Content-Type: application/octet-stream\r\n\r\n").encode() + photo + b"\r\n"
         data = parts + f"--{boundary}--\r\n".encode()
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
@@ -40,9 +40,9 @@ def png(w=300, h=200, mode="RGB"):
 
 
 def drain(base):
-    """Fail every queued job so a test starts with an empty queue."""
+    """Fail every queued cutout and render job so a test starts with an empty queue."""
     while True:
-        s, job = call(base, "POST", "/api/worker/claim")
-        if s == 204 or job is None:
+        s, job = call(base, "POST", "/api/worker/claim?kinds=cutout,render")
+        if s == 204 or not isinstance(job, dict):
             return
-        call(base, "POST", f"/api/worker/jobs/{job['id']}/fail", {"error": "drained by test"})
+        call(base, "POST", job["fail_url"], {"error": "drained by test"})

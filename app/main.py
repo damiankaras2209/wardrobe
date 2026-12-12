@@ -1,4 +1,5 @@
 """Wardrobe backend: profiles, clothing items and photos of people. JSON API under /api."""
+import json
 import shutil
 import time
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 STATIC = Path(__file__).parent / "static"
 STALE_SECONDS = 600  # a job claimed this long ago is assumed abandoned and handed out again
 ONLINE_SECONDS = 30  # worker counts as online if it asked for work this recently
-KINDS = {"cutout"}
+KINDS = {"cutout", "render"}
 WORKER_SEEN = {"t": 0.0}
 ITEM_SELECT = """SELECT items.*,
   (SELECT status FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_status,
@@ -52,7 +53,7 @@ def url(profile_id: int, kind: str, name: str | None) -> str | None:
 def item_out(r) -> dict:
     return {
         "id": r["id"], "profile_id": r["profile_id"], "name": r["name"], "category": r["category"],
-        "color": r["color"], "season": r["season"], "notes": r["notes"],
+        "color": r["color"], "season": r["season"], "notes": r["notes"], "shot": r["shot"],
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
@@ -105,7 +106,7 @@ async def health(request):
 
 
 async def meta(request):
-    return JSONResponse({"categories": db.CATEGORIES, "seasons": db.SEASONS})
+    return JSONResponse({"categories": db.CATEGORIES, "seasons": db.SEASONS, "shots": db.SHOTS})
 
 
 async def list_profiles(request):
@@ -183,6 +184,10 @@ def validated_fields(src: dict, partial: bool = False) -> dict:
         out["season"] = clean(src.get("season") or "all", 20)
         if out["season"] not in db.SEASONS:
             raise HTTPException(400, "Season must be one of: " + ", ".join(db.SEASONS))
+    if not partial or "shot" in src:
+        out["shot"] = clean(src.get("shot") or "flat", 10)
+        if out["shot"] not in db.SHOTS:
+            raise HTTPException(400, "Shot must be one of: " + ", ".join(db.SHOTS))
     if not partial or "color" in src:
         out["color"] = clean(src.get("color"), 40)
     if not partial or "notes" in src:
@@ -213,7 +218,7 @@ async def create_item(request):
     finally:
         conn.close()
     async with request.form() as form:
-        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes")})
+        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot")})
         data = await read_photo(form)
     try:
         photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(pid) / "items")
@@ -222,9 +227,10 @@ async def create_item(request):
     conn = db.connect()
     try:
         cur = conn.execute(
-            "INSERT INTO items(profile_id, name, category, color, season, notes, photo, thumb) VALUES (?,?,?,?,?,?,?,?)",
-            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], photo, thumb))
-        conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
+            "INSERT INTO items(profile_id, name, category, color, season, notes, shot, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?)",
+            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], photo, thumb))
+        if fields["shot"] == "flat":  # cutting a person out of a worn-photo would be useless
+            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
         conn.commit()
         row = get_item(conn, cur.lastrowid)
         return JSONResponse(item_out(row), status_code=201)
@@ -289,11 +295,41 @@ async def reprocess_item(request):
 async def status(request):
     conn = db.connect()
     try:
-        counts = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status")}
+        counts = {}
+        for table in ("jobs", "renders"):
+            for r in conn.execute(f"SELECT status, COUNT(*) AS n FROM {table} GROUP BY status"):
+                counts[r["status"]] = counts.get(r["status"], 0) + r["n"]
     finally:
         conn.close()
     online = time.time() - WORKER_SEEN["t"] < ONLINE_SECONDS
     return JSONResponse({"worker_online": online, "pending": counts.get("pending", 0), "running": counts.get("running", 0)})
+
+
+def fail_render_row(conn, rid: int, message: str) -> None:
+    conn.execute("UPDATE renders SET status = 'failed', error = ? WHERE id = ?", (message, rid))
+
+
+def render_job(conn, r):
+    """Build what the worker needs for a render, or mark it failed and return None."""
+    out_steps = []
+    for step in json.loads(r["steps"]):
+        it = conn.execute("SELECT * FROM items WHERE id = ?", (step["item_id"],)).fetchone()
+        if it is None:
+            fail_render_row(conn, r["id"], "An item of this outfit was deleted. Render again.")
+            return None
+        use_cutout = it["shot"] == "flat" and it["cutout"]
+        out_steps.append({
+            "item_id": it["id"], "category": step["category"],
+            "garment_url": url(it["profile_id"], "items", it["cutout"] if use_cutout else it["photo"]),
+            "garment_photo_type": "flat-lay" if it["shot"] == "flat" else "model",
+        })
+    person = conn.execute("SELECT * FROM person_photos WHERE id = ?", (r["person_photo_id"],)).fetchone()
+    return {
+        "id": r["id"], "kind": "render", "steps": out_steps,
+        "person_url": url(person["profile_id"], "people", person["photo"]),
+        "complete_url": f"/api/worker/renders/{r['id']}/complete",
+        "fail_url": f"/api/worker/renders/{r['id']}/fail",
+    }
 
 
 async def claim_job(request):
@@ -301,23 +337,39 @@ async def claim_job(request):
     if not kinds:
         return err("No supported job kinds requested.")
     WORKER_SEEN["t"] = time.time()
-    marks = ",".join("?" * len(kinds))
+    stale = time.time() - STALE_SECONDS
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")  # two workers must never get the same job
-        job = conn.execute(
-            f"SELECT * FROM jobs WHERE kind IN ({marks}) AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
-            " ORDER BY id LIMIT 1", [*kinds, time.time() - STALE_SECONDS]).fetchone()
-        if job is None:
-            conn.rollback()
-            return Response(status_code=204)
-        conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (time.time(), job["id"]))
-        item = conn.execute("SELECT * FROM items WHERE id = ?", (job["item_id"],)).fetchone()
-        conn.commit()
-        return JSONResponse({
-            "id": job["id"], "kind": job["kind"], "item_id": item["id"],
-            "photo_url": url(item["profile_id"], "items", item["photo"]),
-        })
+        if "cutout" in kinds:  # quick jobs first
+            job = conn.execute(
+                "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
+                " ORDER BY id LIMIT 1", (stale,)).fetchone()
+            if job is not None:
+                conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (time.time(), job["id"]))
+                item = conn.execute("SELECT * FROM items WHERE id = ?", (job["item_id"],)).fetchone()
+                conn.commit()
+                return JSONResponse({
+                    "id": job["id"], "kind": job["kind"], "item_id": item["id"],
+                    "photo_url": url(item["profile_id"], "items", item["photo"]),
+                    "complete_url": f"/api/worker/jobs/{job['id']}/complete",
+                    "fail_url": f"/api/worker/jobs/{job['id']}/fail",
+                })
+        if "render" in kinds:
+            while True:
+                r = conn.execute(
+                    "SELECT * FROM renders WHERE status = 'pending' OR (status = 'running' AND claimed_at < ?)"
+                    " ORDER BY id LIMIT 1", (stale,)).fetchone()
+                if r is None:
+                    break
+                payload = render_job(conn, r)
+                if payload is None:
+                    continue
+                conn.execute("UPDATE renders SET status = 'running', claimed_at = ? WHERE id = ?", (time.time(), r["id"]))
+                conn.commit()
+                return JSONResponse(payload)
+        conn.commit()  # keeps any renders marked failed above
+        return Response(status_code=204)
     finally:
         conn.close()
 
@@ -350,6 +402,45 @@ async def complete_job(request):
     return JSONResponse({"ok": True})
 
 
+async def complete_render(request):
+    rid = int(request.path_params["rid"])
+    async with request.form() as form:
+        data = await read_upload(form, "result")
+    conn = db.connect()
+    try:
+        r = conn.execute("SELECT r.*, o.profile_id FROM renders r JOIN outfits o ON o.id = r.outfit_id WHERE r.id = ?", (rid,)).fetchone()
+        if r is None:
+            raise HTTPException(404, "Render not found (the outfit may have been changed or deleted).")
+        if r["status"] == "done":
+            raise HTTPException(409, "Render is already done.")
+        try:
+            photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(r["profile_id"]) / "renders")
+        except ValueError as e:
+            return err(str(e))
+        changed = conn.execute("UPDATE renders SET status = 'done', result = ?, thumb = ?, error = '' WHERE id = ?",
+                               (photo, thumb, rid)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if not changed:
+        remove_files(r["profile_id"], "renders", photo, thumb)
+    return JSONResponse({"ok": True})
+
+
+async def fail_render(request):
+    rid = int(request.path_params["rid"])
+    message = clean((await read_json(request)).get("error"), 300) or "Unknown error"
+    conn = db.connect()
+    try:
+        done = conn.execute("UPDATE renders SET status = 'failed', error = ? WHERE id = ? AND status != 'done'", (message, rid)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if not done:
+        raise HTTPException(404, "Render not found.")
+    return JSONResponse({"ok": True})
+
+
 async def fail_job(request):
     jid = int(request.path_params["jid"])
     message = clean((await read_json(request)).get("error"), 300) or "Unknown error"
@@ -369,6 +460,31 @@ async def fail_job(request):
 MAX_OUTFIT_ITEMS = 20
 
 
+def plan_render(items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Which items the try-on model can show: a dress, or a top (or jacket) plus bottoms. Returns (steps, skipped)."""
+    first = lambda cat: next((i for i in items if i["category"] == cat), None)
+    if first("one-piece"):
+        chosen = [("one-pieces", first("one-piece"))]
+    else:
+        upper = first("top") or first("outerwear")
+        chosen = ([("tops", upper)] if upper else []) + ([("bottoms", first("bottom"))] if first("bottom") else [])
+    steps = [{"item_id": i["id"], "category": c} for c, i in chosen]
+    used = {s["item_id"] for s in steps}
+    return steps, [i for i in items if i["id"] not in used]
+
+
+def render_signature(person_photo_id: int, steps: list[dict]) -> str:
+    return f"{person_photo_id}|" + ",".join(f"{s['category']}:{s['item_id']}" for s in steps)
+
+
+def render_out(r, pid: int, current_signature: str) -> dict:
+    return {
+        "id": r["id"], "person_photo_id": r["person_photo_id"], "status": r["status"], "error": r["error"],
+        "result_url": url(pid, "renders", r["result"]), "thumb_url": url(pid, "renders", r["thumb"]),
+        "stale": r["signature"] != current_signature, "created_at": r["created_at"],
+    }
+
+
 def load_outfits(conn, pid: int, oid: int | None = None) -> list[dict]:
     sql, args = "SELECT * FROM outfits WHERE profile_id = ?", [pid]
     if oid is not None:
@@ -385,8 +501,19 @@ def load_outfits(conn, pid: int, oid: int | None = None) -> list[dict]:
     for link in links:
         if link["item_id"] in items:
             by_outfit[link["outfit_id"]].append(items[link["item_id"]])
-    return [{"id": o["id"], "profile_id": pid, "name": o["name"], "created_at": o["created_at"],
-             "items": by_outfit[o["id"]]} for o in outfits]
+    latest = {r["outfit_id"]: r for r in conn.execute(
+        f"SELECT * FROM renders WHERE outfit_id IN ({marks}) ORDER BY id", [o["id"] for o in outfits])}
+    result = []
+    for o in outfits:
+        its = by_outfit[o["id"]]
+        steps, skipped = plan_render(its)
+        r = latest.get(o["id"])
+        result.append({
+            "id": o["id"], "profile_id": pid, "name": o["name"], "created_at": o["created_at"], "items": its,
+            "render_plan": {"can_render": bool(steps), "skipped": [i["name"] for i in skipped]},
+            "render": render_out(r, pid, render_signature(r["person_photo_id"], steps)) if r else None,
+        })
+    return result
 
 
 def checked_item_ids(conn, pid: int, raw) -> list[int]:
@@ -451,16 +578,64 @@ async def update_outfit(request):
         conn.close()
 
 
+def render_files(conn, where: str, args) -> list[tuple]:
+    return [(r["profile_id"], r["result"], r["thumb"]) for r in conn.execute(
+        "SELECT o.profile_id, r.result, r.thumb FROM renders r JOIN outfits o ON o.id = r.outfit_id WHERE " + where, args)]
+
+
+def remove_render_files(files) -> None:
+    for pid, *names in files:
+        remove_files(pid, "renders", *names)
+
+
 async def delete_outfit(request):
     oid = int(request.path_params["oid"])
     conn = db.connect()
     try:
+        files = render_files(conn, "r.outfit_id = ?", (oid,))
         if conn.execute("DELETE FROM outfits WHERE id = ?", (oid,)).rowcount == 0:
             raise HTTPException(404, "Outfit not found.")
         conn.commit()
     finally:
         conn.close()
+    remove_render_files(files)
     return Response(status_code=204)
+
+
+async def create_render(request):
+    """Ask for the outfit to be rendered on a photo of the person. Reuses a matching earlier render."""
+    oid = int(request.path_params["oid"])
+    body = await read_json(request)
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM outfits WHERE id = ?", (oid,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Outfit not found.")
+        pid = row["profile_id"]
+        try:
+            person_id = int(body.get("person_photo_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Choose a photo of yourself first.")
+        if conn.execute("SELECT 1 FROM person_photos WHERE id = ? AND profile_id = ?", (person_id, pid)).fetchone() is None:
+            raise HTTPException(400, "That photo does not belong to this profile.")
+        steps, skipped = plan_render(load_outfits(conn, pid, oid)[0]["items"])
+        if not steps:
+            raise HTTPException(400, "Nothing in this outfit can be rendered. It needs a top, bottoms or a dress.")
+        sig = render_signature(person_id, steps)
+        last = conn.execute("SELECT * FROM renders WHERE outfit_id = ? AND person_photo_id = ? ORDER BY id DESC LIMIT 1",
+                            (oid, person_id)).fetchone()
+        if last and last["signature"] == sig and (last["status"] in ("pending", "running") or (last["status"] == "done" and not body.get("force"))):
+            return JSONResponse(render_out(last, pid, sig))
+        old = render_files(conn, "r.outfit_id = ? AND r.person_photo_id = ?", (oid, person_id))
+        conn.execute("DELETE FROM renders WHERE outfit_id = ? AND person_photo_id = ?", (oid, person_id))
+        cur = conn.execute("INSERT INTO renders(outfit_id, person_photo_id, steps, signature) VALUES (?,?,?,?)",
+                           (oid, person_id, json.dumps(steps), sig))
+        conn.commit()
+        created = conn.execute("SELECT * FROM renders WHERE id = ?", (cur.lastrowid,)).fetchone()
+    finally:
+        conn.close()
+    remove_render_files(old)
+    return JSONResponse(render_out(created, pid, sig), status_code=201)
 
 
 # ---------- photos of the person (used later for try-on) ----------
@@ -506,11 +681,13 @@ async def delete_person_photo(request):
         row = conn.execute("SELECT * FROM person_photos WHERE id = ?", (phid,)).fetchone()
         if row is None:
             raise HTTPException(404, "Photo not found.")
+        files = render_files(conn, "r.person_photo_id = ?", (phid,))
         conn.execute("DELETE FROM person_photos WHERE id = ?", (phid,))
         conn.commit()
     finally:
         conn.close()
     remove_files(row["profile_id"], "people", row["photo"], row["thumb"])
+    remove_render_files(files)
     return Response(status_code=204)
 
 
@@ -544,6 +721,9 @@ app = Starlette(
         Route("/api/worker/claim", claim_job, methods=["POST"]),
         Route("/api/worker/jobs/{jid:int}/complete", complete_job, methods=["POST"]),
         Route("/api/worker/jobs/{jid:int}/fail", fail_job, methods=["POST"]),
+        Route("/api/worker/renders/{rid:int}/complete", complete_render, methods=["POST"]),
+        Route("/api/worker/renders/{rid:int}/fail", fail_render, methods=["POST"]),
+        Route("/api/outfits/{oid:int}/renders", create_render, methods=["POST"]),
         Route("/api/profiles/{pid:int}/outfits", list_outfits, methods=["GET"]),
         Route("/api/profiles/{pid:int}/outfits", create_outfit, methods=["POST"]),
         Route("/api/outfits/{oid:int}", update_outfit, methods=["PATCH"]),

@@ -3,8 +3,8 @@
 Self-hosted web app to catalogue the clothes you own and visualize outfits.
 
 **Status:** working: profiles (one wardrobe per person), a clothing database, photo upload (camera, file
-picker or drag and drop onto the page), and a web interface. You can put items together into saved outfits with a flat-lay preview. A Windows worker on a GPU desktop removes the
-background from new photos. Outfit building and try-on rendering are next, see
+picker or drag and drop onto the page), and a web interface. You can put items together into saved outfits with a flat-lay preview, and render them on a photo of yourself. A
+Windows worker on a GPU desktop removes backgrounds and does the try-on renders. Outfit building and try-on rendering are next, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
@@ -31,8 +31,8 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 
 ## Desktop worker (optional)
 
-Background removal runs on your GPU desktop, not on the server. See [tools/worker](tools/worker/README.md).
-Without it everything else works; new photos just wait in the queue and show "waiting for the desktop worker".
+Background removal and try-on renders run on your GPU desktop, not on the server. See [tools/worker](tools/worker/README.md).
+Without it everything else works; new photos and renders just wait in the queue and show "waiting for the desktop worker".
 
 ## Development
 

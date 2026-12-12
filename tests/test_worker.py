@@ -10,6 +10,7 @@ from tests.helpers import call, drain
 spec = importlib.util.spec_from_file_location("worker", Path(__file__).parent.parent / "tools/worker/worker.py")
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+ENG = worker.Engines(remove=worker.threshold_remover)
 
 
 def photo(red_box=True):
@@ -32,8 +33,8 @@ def test_worker_cuts_out_and_uploads(base):
     drain(base)
     pid, item = add_item(base, "Red", photo())
     client = worker.Client(base)
-    assert worker.run_once(client, worker.threshold_remover) is True
-    assert worker.run_once(client, worker.threshold_remover) is False
+    assert worker.run_once(client, ENG) is True
+    assert worker.run_once(client, ENG) is False
 
     shown = call(base, "GET", f"/api/profiles/{pid}/items")[1][0]
     assert shown["cutout_status"] == "done"
@@ -46,7 +47,7 @@ def test_worker_cuts_out_and_uploads(base):
 def test_worker_reports_failure(base):
     drain(base)
     pid, item = add_item(base, "Blank", photo(red_box=False))
-    assert worker.run_once(worker.Client(base), worker.threshold_remover) is True
+    assert worker.run_once(worker.Client(base), ENG) is True
     shown = call(base, "GET", f"/api/profiles/{pid}/items")[1][0]
     assert shown["cutout_status"] == "failed" and "No clothing" in shown["cutout_error"]
 
@@ -58,10 +59,61 @@ def test_handler_crash_is_reported_not_fatal(base):
     def boom(client, job, remover):
         raise RuntimeError("model exploded")
 
-    assert worker.run_once(worker.Client(base), None, {"cutout": boom}) is True
+    assert worker.run_once(worker.Client(base), ENG, {"cutout": boom}) is True
     assert call(base, "GET", f"/api/profiles/{pid}/items")[1][0]["cutout_error"] == "model exploded"
 
 
 def test_unreachable_server_raises_oserror():
     with pytest.raises(OSError):
-        worker.run_once(worker.Client("http://127.0.0.1:1"), None)
+        worker.run_once(worker.Client("http://127.0.0.1:1"), ENG)
+
+
+def outfit_world(base, name):
+    pid = call(base, "POST", "/api/profiles", {"name": name})[1]["id"]
+    ids = [call(base, "POST", f"/api/profiles/{pid}/items", fields={"name": n, "category": c}, photo=photo())[1]["id"]
+           for n, c in [("Tee", "top"), ("Jeans", "bottom")]]
+    person_img = Image.new("RGB", (400, 700), (230, 210, 190))
+    buf = io.BytesIO(); person_img.save(buf, "PNG")
+    person = call(base, "POST", f"/api/profiles/{pid}/people", fields={}, photo=buf.getvalue())[1]
+    o = call(base, "POST", f"/api/profiles/{pid}/outfits", {"item_ids": ids})[1]
+    return pid, o, person
+
+
+def test_worker_renders_outfit_with_stand_in_model(base):
+    drain(base)
+    pid, o, person = outfit_world(base, "WR render")
+    client = worker.Client(base)
+    while worker.run_once(client, ENG):  # cutouts first
+        pass
+    call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"]})
+    assert worker.run_once(client, ENG) is False  # this worker has no try-on model, so it leaves the render alone
+    assert call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]["status"] == "pending"
+
+    with_tryon = worker.Engines(remove=worker.threshold_remover, tryon=worker.fake_tryon)
+    assert worker.run_once(client, with_tryon) is True
+    render = call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]
+    assert render["status"] == "done"
+    img = Image.open(io.BytesIO(call(base, "GET", render["result_url"])[1]))
+    assert img.size == (400, 700)  # the person photo, dressed
+
+
+def test_render_step_order_and_failure_reporting(base):
+    drain(base)
+    pid, o, person = outfit_world(base, "WR steps")
+    client = worker.Client(base)
+    while worker.run_once(client, ENG):
+        pass
+    call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"]})
+    seen = []
+
+    def spy(person_img, garment, category, photo_type):
+        seen.append((category, photo_type, person_img.size, garment.mode))
+        if len(seen) == 2:
+            raise RuntimeError("CUDA out of memory")
+        return person_img
+
+    worker.run_once(client, worker.Engines(remove=worker.threshold_remover, tryon=spy))
+    assert [s[0] for s in seen] == ["tops", "bottoms"]  # top first, then bottoms on the result
+    assert all(s[1] == "flat-lay" and s[3] == "RGB" for s in seen)  # cutouts are flattened on white
+    shown = call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]
+    assert shown["status"] == "failed" and shown["error"] == "CUDA out of memory"

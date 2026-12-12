@@ -54,8 +54,9 @@ dialog label input,dialog label select,dialog label textarea{margin-top:3px;colo
 .flat .raw{mix-blend-mode:multiply}
 .flat .hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;margin:0;color:#888}
 #outfit-dlg{width:min(94vw,560px)}
-#outfit-preview{position:sticky;top:-18px;z-index:2;background:var(--bg);padding:6px 0 10px;margin:0 0 4px}
+#outfit-top{position:sticky;top:-18px;z-index:2;background:var(--bg);padding:6px 0 8px;margin:0 0 4px}
 #outfit-preview .flat{width:min(100%,calc(30vh * .75));margin:0 auto}
+#outfit-preview img.shot{display:block;margin:0 auto;height:30vh;width:auto;max-width:100%;border-radius:12px;border:1px solid var(--line);background:#fff}
 #outfit-name{margin-top:6px}
 #outfit-cats{padding:4px 0}
 #outfit-picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:8px 0}
@@ -64,3 +65,17 @@ dialog label input,dialog label select,dialog label textarea{margin-top:3px;colo
 .pick span{display:block;font-size:.75rem;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pick.on{outline:3px solid var(--accent);outline-offset:-1px}
 .pick.on::after{content:"✓";position:absolute;top:4px;right:4px;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--accent-fg);display:flex;align-items:center;justify-content:center;font-size:.85rem}
+
+#outfit-mode{display:flex;gap:6px;justify-content:center;margin-top:6px}
+#outfit-mode[hidden]{display:none}
+#outfit-mode button{padding:4px 14px;background:none;color:var(--fg);border:1px solid var(--line);border-radius:999px}
+#outfit-mode button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+#onme{margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+#onme button#onme-render{width:100%}
+#onme button#onme-render:disabled{opacity:.55;cursor:default}
+#onme .row{margin:0 0 8px;flex-wrap:wrap}
+#onme .hint{margin:8px 0 0}
+.pp{width:52px;height:70px;padding:0;overflow:hidden;border-radius:8px;border:2px solid var(--line);background:none}
+.pp.on{border-color:var(--accent)}
+.pp img{display:block;width:100%;height:100%;object-fit:cover}
+.card img.on-me{aspect-ratio:2/3}

@@ -4,14 +4,18 @@ Asks the Wardrobe server for jobs, does the heavy work on this computer (GPU if 
 and uploads the result. Only makes outgoing HTTP requests, so no ports need opening.
 Safe to stop at any time: unfinished jobs are handed out again after a few minutes.
 
-Jobs handled today:
+Jobs handled:
   cutout  remove the background from a clothing photo
+  render  show an outfit on a photo of the person (needs the try-on model, see setup-tryon.bat)
 """
 import argparse
 import io
 import os
 import sys
 import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
 import urllib.error
 import urllib.request
 import uuid
@@ -46,17 +50,17 @@ class Client:
             raise RuntimeError(f"download failed: HTTP {status}")
         return body
 
-    def complete(self, job_id: int, png: bytes):
+    def complete(self, job: dict, png: bytes):
         boundary = uuid.uuid4().hex
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="result"; filename="result.png"\r\n'
                 "Content-Type: image/png\r\n\r\n").encode() + png + f"\r\n--{boundary}--\r\n".encode()
-        status, resp = self._request("POST", f"/api/worker/jobs/{job_id}/complete", body,
+        status, resp = self._request("POST", job["complete_url"], body,
                                      {"Content-Type": f"multipart/form-data; boundary={boundary}"})
         if status != 200:
             raise RuntimeError(f"upload failed: HTTP {status} {resp[:200]!r}")
 
-    def fail(self, job_id: int, message: str):
-        self._request("POST", f"/api/worker/jobs/{job_id}/fail", json.dumps({"error": message}).encode(),
+    def fail(self, job: dict, message: str):
+        self._request("POST", job["fail_url"], json.dumps({"error": message}).encode(),
                       {"Content-Type": "application/json"}, timeout=30)
 
 
@@ -70,6 +74,56 @@ def threshold_remover(img: Image.Image) -> Image.Image:
     out = rgb.convert("RGBA")
     out.putalpha(darkest.point(lambda v: 0 if v >= 235 else 255))
     return out
+
+
+def flatten(img: Image.Image) -> Image.Image:
+    """RGB copy; transparent areas (a cutout) become white, which is what the try-on model expects."""
+    if img.mode in ("RGBA", "LA", "P"):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return img.convert("RGB")
+
+
+def fake_tryon(person: Image.Image, garment: Image.Image, category: str, photo_type: str) -> Image.Image:
+    """Pastes the garment onto the body area. No AI: only for testing the pipeline without a GPU."""
+    person = person.copy()
+    person.thumbnail((576, 864))
+    w, h = person.size
+    box = {"tops": (.25, .20, .75, .48), "bottoms": (.30, .48, .70, .80), "one-pieces": (.25, .20, .75, .80)}[category]
+    l, t, r, b = int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)
+    g = garment.convert("RGB")
+    g.thumbnail((r - l, b - t))
+    mask = ImageChops.darker(ImageChops.darker(*g.split()[:2]), g.split()[2]).point(lambda v: 0 if v >= 235 else 255)
+    person.paste(g, (l + (r - l - g.width) // 2, t + (b - t - g.height) // 2), mask)
+    return person
+
+
+def find_weights(preferred: Optional[str]) -> Optional[str]:
+    here = Path(__file__).resolve().parent
+    for p in [preferred, here / "weights", here.parent / "tryon-test" / "weights"]:
+        if p and (Path(p) / "model.safetensors").exists():
+            return str(p)
+    return None
+
+
+def make_tryon(weights: str, steps: int):
+    from fashn_vton import TryOnPipeline  # imported late: needs torch and the FASHN package
+
+    pipe = TryOnPipeline(weights_dir=weights)
+
+    def run(person, garment, category, photo_type):
+        return pipe(person_image=person, garment_image=garment, category=category,
+                    garment_photo_type=photo_type, num_timesteps=steps).images[0]
+    return run
+
+
+@dataclass
+class Engines:
+    """The heavy models this worker has loaded."""
+    remove: Callable = None  # image -> RGBA image with the background removed
+    tryon: Optional[Callable] = None  # (person, garment, category, photo_type) -> image
 
 
 def make_remover(model: str):
@@ -97,32 +151,49 @@ def trim(img: Image.Image, pad: float = 0.03) -> Image.Image:
 
 # ---------- job handlers ----------
 
-def handle_cutout(client: Client, job: dict, remover) -> None:
-    photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
-    result = trim(remover(photo).convert("RGBA"))
+def png_bytes(img: Image.Image) -> bytes:
     buf = io.BytesIO()
-    result.save(buf, "PNG")
-    client.complete(job["id"], buf.getvalue())
+    img.save(buf, "PNG")
+    return buf.getvalue()
 
 
-HANDLERS = {"cutout": handle_cutout}
+def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
+    photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
+    client.complete(job, png_bytes(trim(engines.remove(photo).convert("RGBA"))))
 
 
-def run_once(client: Client, remover, handlers=HANDLERS) -> bool:
+def handle_render(client: Client, job: dict, engines: Engines) -> None:
+    """Dress the person one garment at a time (top first, then bottoms), feeding each result into the next step."""
+    current = flatten(Image.open(io.BytesIO(client.download(job["person_url"]))))
+    for step in job["steps"]:
+        garment = flatten(Image.open(io.BytesIO(client.download(step["garment_url"]))))
+        current = engines.tryon(current, garment, step["category"], step["garment_photo_type"])
+    client.complete(job, png_bytes(current))
+
+
+def build_handlers(engines: Engines) -> dict:
+    handlers = {"cutout": handle_cutout}
+    if engines.tryon:
+        handlers["render"] = handle_render
+    return handlers
+
+
+def run_once(client: Client, engines: Engines, handlers=None) -> bool:
     """Do one job if there is one. Returns False when the queue is empty. Raises OSError if the server is unreachable."""
+    handlers = handlers or build_handlers(engines)
     job = client.claim(list(handlers))
     if job is None:
         return False
     started = time.time()
     try:
-        handlers[job["kind"]](client, job, remover)
+        handlers[job["kind"]](client, job, engines)
         print(f"job {job['id']} ({job['kind']}) done in {time.time() - started:.1f}s", flush=True)
     except OSError:
         raise
     except Exception as e:  # report and carry on with the next job
         print(f"job {job['id']} ({job['kind']}) failed: {e}", flush=True)
         try:
-            client.fail(job["id"], str(e))
+            client.fail(job, str(e))
         except Exception:
             pass
     return True
@@ -133,6 +204,10 @@ def main():
     ap.add_argument("--server", default=os.environ.get("WARDROBE_URL"), help="e.g. http://192.168.1.50:8080")
     ap.add_argument("--model", default="isnet-general-use",
                     help="rembg model (isnet-general-use, u2net, ...) or 'threshold' for a no-AI test")
+    ap.add_argument("--tryon", choices=["auto", "off", "fake"], default="auto",
+                    help="auto: use the FASHN model if installed; fake: paste garments, no AI (pipeline test)")
+    ap.add_argument("--tryon-weights", help="folder with model.safetensors (default: ./weights or ../tryon-test/weights)")
+    ap.add_argument("--steps", type=int, default=30, help="try-on diffusion steps (20 fast, 50 quality)")
     ap.add_argument("--interval", type=float, default=5, help="seconds between checks when idle")
     a = ap.parse_args()
     if not a.server:
@@ -140,13 +215,25 @@ def main():
 
     client = Client(a.server)
     print("Loading background removal model (first run downloads it)...", flush=True)
-    remover = make_remover(a.model)
-    print(f"Worker ready, watching {a.server}. Press Ctrl+C to stop.", flush=True)
+    engines = Engines(remove=make_remover(a.model))
+    if a.tryon == "fake":
+        engines.tryon = fake_tryon
+    elif a.tryon == "auto":
+        weights = find_weights(a.tryon_weights)
+        if not weights:
+            print("Try-on model not found: only background removal. Run setup-tryon.bat to add try-on renders.", flush=True)
+        else:
+            try:
+                print("Loading try-on model...", flush=True)
+                engines.tryon = make_tryon(weights, a.steps)
+            except ImportError as e:
+                print(f"Try-on package missing ({e}): only background removal. Run setup-tryon.bat.", flush=True)
+    print(f"Worker ready ({'cutouts and try-on' if engines.tryon else 'cutouts only'}), watching {a.server}. Ctrl+C to stop.", flush=True)
     delay = a.interval
     try:
         while True:
             try:
-                busy = run_once(client, remover)
+                busy = run_once(client, engines)
                 delay = a.interval
             except OSError as e:
                 print(f"Cannot reach the server ({e}). Retrying in {delay:.0f}s.", flush=True)

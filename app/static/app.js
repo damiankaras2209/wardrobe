@@ -1,6 +1,6 @@
 const $ = (s, r = document) => r.querySelector(s);
 const state = {
-  profiles: [], pid: null, meta: { categories: [], seasons: [] }, view: "clothes", cat: "all",
+  profiles: [], pid: null, meta: { categories: [], seasons: [], shots: [] }, view: "clothes", cat: "all",
   items: [], photos: [], outfits: [], build: null, editing: null, file: null, queue: [], busy: null,
 };
 
@@ -66,8 +66,11 @@ function render() {
   $("#add").hidden = state.pid == null;
   $("#grid").replaceChildren(...list.map(x => {
     if (view === "outfits") {
-      const card = el("button", { className: "card", type: "button" }, flatLay(x.items));
-      card.append(el("div", { className: "info" }, x.name || "Outfit", el("small", { textContent: x.items.map(i => i.name).join(", ") })));
+      const r = x.render, fresh = r && r.status === "done" && !r.stale && r.thumb_url;
+      const card = el("button", { className: "card", type: "button" },
+        fresh ? el("img", { src: r.thumb_url, alt: "Outfit on me", className: "on-me", loading: "lazy" }) : flatLay(x.items));
+      const busy = r && ["pending", "running"].includes(r.status) ? " · rendering…" : "";
+      card.append(el("div", { className: "info" }, x.name || "Outfit", el("small", { textContent: x.items.map(i => i.name).join(", ") + busy })));
       card.onclick = () => openBuilder(x);
       return card;
     }
@@ -106,26 +109,58 @@ function flatLay(items) {
 }
 
 // ----- outfit builder -----
-function openBuilder(outfit) {
-  state.build = { id: outfit ? outfit.id : null, ids: outfit ? outfit.items.map(i => i.id) : [], cat: "all" };
+// Mirrors the server: which items the try-on model can show (a dress, or a top/jacket plus bottoms).
+function planRender(items) {
+  const first = c => items.find(i => i.category === c);
+  const chosen = [];
+  if (first("one-piece")) chosen.push(["one-pieces", first("one-piece")]);
+  else {
+    const upper = first("top") || first("outerwear");
+    if (upper) chosen.push(["tops", upper]);
+    if (first("bottom")) chosen.push(["bottoms", first("bottom")]);
+  }
+  const used = new Set(chosen.map(([, i]) => i.id));
+  return { steps: chosen, skipped: items.filter(i => !used.has(i.id)) };
+}
+const sameIds = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
+const renderBusy = r => !!r && ["pending", "running"].includes(r.status);
+
+async function openBuilder(outfit) {
+  const bd = state.build = {
+    id: outfit ? outfit.id : null, ids: outfit ? outfit.items.map(i => i.id) : [], savedIds: outfit ? outfit.items.map(i => i.id) : [],
+    cat: "all", render: outfit ? outfit.render : null, personId: null, showRender: false, timer: null,
+  };
   $("#outfit-title").textContent = outfit ? "Edit outfit" : "New outfit";
   $("#outfit-name").value = outfit ? outfit.name : "";
   $("#outfit-error").textContent = "";
   $("#outfit-delete").hidden = !outfit;
   renderBuilder();
   $("#outfit-dlg").showModal();
+  try { state.photos = await api(`/profiles/${state.pid}/people`); } catch (e) { state.photos = []; }
+  if (state.build !== bd) return;  // closed or reopened meanwhile
+  const r = bd.render;
+  bd.personId = r && state.photos.some(p => p.id === r.person_photo_id) ? r.person_photo_id : (state.photos[0] || {}).id ?? null;
+  bd.showRender = !!(r && r.status === "done" && r.result_url && !r.stale);
+  if (renderBusy(r)) watchRender();
+  renderBuilder();
+}
+function builderItems() {
+  return state.build.ids.map(id => state.items.find(i => i.id === id)).filter(Boolean);
 }
 function renderBuilder() {
-  const bd = state.build;
-  const chosen = bd.ids.map(id => state.items.find(i => i.id === id)).filter(Boolean);
-  $("#outfit-preview").replaceChildren(flatLay(chosen));
+  const bd = state.build, chosen = builderItems(), r = bd.render;
+  const hasShot = !!(r && r.result_url);
+  $("#outfit-preview").replaceChildren(bd.showRender && hasShot
+    ? el("img", { className: "shot", src: r.result_url, alt: "Outfit on me" }) : flatLay(chosen));
+  $("#outfit-mode").hidden = !hasShot;
+  document.querySelectorAll("#outfit-mode button").forEach(b => b.classList.toggle("on", (b.dataset.mode === "me") === (bd.showRender && hasShot)));
   $("#outfit-cats").replaceChildren(...["all", ...state.meta.categories].map(c => {
     const b = el("button", { type: "button", textContent: c === "all" ? "All" : label(c), className: c === bd.cat ? "on" : "" });
     b.onclick = () => { bd.cat = c; renderBuilder(); };
     return b;
   }));
   const shown = state.items.filter(i => bd.cat === "all" || i.category === bd.cat);
-  $("#outfit-picker").replaceChildren(...(shown.length ? shown : []).map(i => {
+  $("#outfit-picker").replaceChildren(...shown.map(i => {
     const b = el("button", { type: "button", className: "pick" + (bd.ids.includes(i.id) ? " on" : ""), title: i.name },
       el("img", { src: i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
     b.onclick = () => {
@@ -135,7 +170,71 @@ function renderBuilder() {
     return b;
   }));
   if (!shown.length) $("#outfit-picker").append(el("p", { className: "hint", textContent: "Nothing in this category yet." }));
+  renderOnMe(chosen);
 }
+function renderOnMe(chosen) {
+  const bd = state.build, r = bd.render, photos = state.photos || [];
+  const { steps, skipped } = planRender(chosen);
+  const dirty = bd.id == null || !sameIds(bd.ids, bd.savedIds);
+  $("#onme-photos").replaceChildren(...(photos.length > 1 ? photos.map(p => {
+    const b = el("button", { type: "button", className: "pp" + (p.id === bd.personId ? " on" : ""), title: "Use this photo" }, el("img", { src: p.thumb_url, alt: "" }));
+    b.onclick = () => { bd.personId = p.id; renderBuilder(); };
+    return b;
+  }) : []));
+  const mine = r && r.person_photo_id === bd.personId;
+  const btn = $("#onme-render");
+  btn.disabled = renderBusy(r) || !steps.length || !photos.length;
+  btn.textContent = renderBusy(r) ? "Rendering…" : mine && r.status === "done" ? "Render again" : dirty ? "Save and render on me" : "Render on me";
+  let text;
+  if (!photos.length) text = "Add a full-body photo of yourself under “Photos of me” to see outfits on you.";
+  else if (!steps.length) text = "To render, the outfit needs a top (or jacket), bottoms or a dress.";
+  else if (renderBusy(r)) text = r.status === "running" ? "Rendering on the desktop, about half a minute…"
+    : state.workerOnline ? "Queued for the desktop worker…" : "Waiting for the desktop worker, which is offline.";
+  else if (r && r.status === "failed") text = "Render failed: " + r.error;
+  else if (mine && r.status === "done" && r.stale) text = "The outfit changed since this render.";
+  else text = "";
+  if (steps.length && skipped.length) text += (text ? " " : "") + `Not shown in the render: ${skipped.map(i => i.name).join(", ")}.`;
+  $("#onme-status").textContent = text;
+  $("#onme-status").hidden = !text;
+}
+// Save the outfit as it is on screen (creating it if new). Returns the saved outfit or null.
+async function saveBuild() {
+  const bd = state.build, err = $("#outfit-error");
+  if (!bd.ids.length) { err.textContent = "Pick at least one item."; return null; }
+  const body = { name: $("#outfit-name").value, item_ids: bd.ids };
+  const o = bd.id ? await api(`/outfits/${bd.id}`, jsonOpts("PATCH", body))
+    : await api(`/profiles/${state.pid}/outfits`, jsonOpts("POST", body));
+  bd.id = o.id; bd.savedIds = [...bd.ids]; bd.render = o.render;
+  $("#outfit-delete").hidden = false; $("#outfit-title").textContent = "Edit outfit";
+  return o;
+}
+function watchRender() {
+  const bd = state.build;
+  clearInterval(bd.timer);
+  bd.timer = setInterval(async () => {
+    if (state.build !== bd || !$("#outfit-dlg").open) return clearInterval(bd.timer);
+    try {
+      const o = (await api(`/profiles/${state.pid}/outfits`)).find(x => x.id === bd.id);
+      if (!o) return clearInterval(bd.timer);
+      bd.render = o.render;
+      if (!renderBusy(o.render)) { clearInterval(bd.timer); if (o.render && o.render.status === "done") bd.showRender = true; }
+      renderBuilder();
+    } catch (e) { /* server restarting: try again next tick */ }
+  }, 3000);
+}
+$("#onme-render").onclick = async () => {
+  const bd = state.build;
+  $("#outfit-error").textContent = "";
+  try {
+    if (!await saveBuild()) return;
+    const again = bd.render && bd.render.person_photo_id === bd.personId && bd.render.status === "done" && !bd.render.stale;
+    bd.render = await api(`/outfits/${bd.id}/renders`, jsonOpts("POST", { person_photo_id: bd.personId, force: again }));
+    bd.showRender = false;
+    watchRender(); renderBuilder(); pollStatus();
+  } catch (e) { $("#outfit-error").textContent = e.message; }
+};
+document.querySelectorAll("#outfit-mode button").forEach(b => b.onclick = () => { state.build.showRender = b.dataset.mode === "me"; renderBuilder(); });
+$("#outfit-dlg").addEventListener("close", () => { if (state.build) clearInterval(state.build.timer); });
 function surprise() {
   const by = c => state.items.filter(i => i.category === c);
   const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -151,15 +250,11 @@ $("#outfit-shuffle").onclick = surprise;
 $("#outfit-clear").onclick = () => { state.build.ids = []; renderBuilder(); };
 $("#outfit-cancel").onclick = () => $("#outfit-dlg").close();
 $("#outfit-save").onclick = async () => {
-  const bd = state.build, err = $("#outfit-error");
-  if (!bd.ids.length) { err.textContent = "Pick at least one item."; return; }
-  const body = { name: $("#outfit-name").value, item_ids: bd.ids };
   try {
-    if (bd.id) await api(`/outfits/${bd.id}`, jsonOpts("PATCH", body));
-    else await api(`/profiles/${state.pid}/outfits`, jsonOpts("POST", body));
+    if (!await saveBuild()) return;
     $("#outfit-dlg").close();
     await loadContent();
-  } catch (e) { err.textContent = e.message; }
+  } catch (e) { $("#outfit-error").textContent = e.message; }
 };
 $("#outfit-delete").onclick = async () => {
   if (!confirm("Delete this outfit? The clothes stay.")) return;
@@ -174,9 +269,10 @@ async function pollStatus() {
     const waiting = s.pending + s.running;
     const box = $("#status");
     box.hidden = waiting === 0;
+    state.workerOnline = s.worker_online;
     box.textContent = !waiting ? "" : s.worker_online
-      ? `Desktop worker is removing backgrounds (${waiting} left)…`
-      : `${waiting} photo${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
+      ? `Desktop worker is busy (${waiting} left)…`
+      : `${waiting} task${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
     if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg") && !isOpen("#outfit-dlg")) await loadContent();
     state.busy = waiting;
   } catch (e) { /* server restarting: try again next time */ }
@@ -191,8 +287,9 @@ function bindPick(root, onFiles) {
     if (files.length) onFiles(files);
   });
 }
-function fillSelect(sel, values, current) {
-  sel.replaceChildren(...values.map(v => el("option", { value: v, textContent: label(v), selected: v === current })));
+const SHOT_LABELS = { flat: "The item on its own", worn: "Worn by a person" };
+function fillSelect(sel, values, current, names) {
+  sel.replaceChildren(...values.map(v => el("option", { value: v, textContent: names ? names[v] : label(v), selected: v === current })));
 }
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
@@ -214,6 +311,7 @@ function openItem(item) {
   f.reset();
   fillSelect(f.category, state.meta.categories, item ? item.category : (state.cat !== "all" ? state.cat : "top"));
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
+  fillSelect(f.shot, state.meta.shots, item ? item.shot : "flat", SHOT_LABELS);
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }
   $("#pick").hidden = !!item;
   $("#fields").hidden = !item;
@@ -263,7 +361,7 @@ $("#item-dlg").addEventListener("close", () => { state.queue = []; });
 $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
-  const data = { name: f.name.value, category: f.category.value, season: f.season.value, color: f.color.value, notes: f.notes.value };
+  const data = { name: f.name.value, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
   btn.disabled = true; $("#item-error").textContent = "";
   try {
     if (state.editing) await api(`/items/${state.editing.id}`, jsonOpts("PATCH", data));

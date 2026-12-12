@@ -5,6 +5,7 @@ from pathlib import Path
 
 CATEGORIES = ["top", "bottom", "one-piece", "outerwear", "shoes", "accessory"]
 SEASONS = ["all", "spring", "summer", "autumn", "winter"]
+SHOTS = ["flat", "worn"]  # photo shows the item on its own / worn by a person
 
 # Each entry upgrades the database by one version. Append new ones, never edit old ones.
 MIGRATIONS = [
@@ -67,6 +68,43 @@ MIGRATIONS = [
         PRIMARY KEY (outfit_id, item_id)
     );
     CREATE INDEX outfit_items_item ON outfit_items(item_id);
+    """,
+    # Try-on renders of an outfit on a photo of the person. Doubles as its own queue for the worker.
+    """
+    ALTER TABLE items ADD COLUMN shot TEXT NOT NULL DEFAULT 'flat';
+    CREATE TABLE renders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        outfit_id INTEGER NOT NULL REFERENCES outfits(id) ON DELETE CASCADE,
+        person_photo_id INTEGER NOT NULL REFERENCES person_photos(id) ON DELETE CASCADE,
+        steps TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        error TEXT NOT NULL DEFAULT '',
+        result TEXT,
+        thumb TEXT,
+        created_at REAL NOT NULL DEFAULT (unixepoch()),
+        claimed_at REAL
+    );
+    CREATE INDEX renders_outfit ON renders(outfit_id);
+    CREATE INDEX renders_status ON renders(status);
+    """,
+    # Job ids must never be reused: a worker still holding an old id could otherwise finish a newer job.
+    """
+    CREATE TABLE jobs_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        error TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL DEFAULT (unixepoch()),
+        claimed_at REAL
+    );
+    INSERT INTO jobs_new(id, kind, item_id, status, error, created_at, claimed_at)
+        SELECT id, kind, item_id, status, error, created_at, claimed_at FROM jobs;
+    DROP TABLE jobs;
+    ALTER TABLE jobs_new RENAME TO jobs;
+    CREATE INDEX jobs_status ON jobs(status, kind);
+    CREATE INDEX jobs_item ON jobs(item_id, kind);
     """,
 ]
 

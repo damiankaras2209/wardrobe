@@ -50,6 +50,7 @@
       <label>Category<select name="category"></select></label>
       <label>Color<input name="color" maxlength="40"></label>
       <label>Season<select name="season"></select></label>
+      <label>Photo shows<select name="shot"></select></label>
       <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
     </div>
     <p class="error" id="item-error" role="alert"></p>
@@ -64,8 +65,19 @@
 
 <dialog id="outfit-dlg">
   <h2 id="outfit-title">New outfit</h2>
-  <div id="outfit-preview"></div>
+  <div id="outfit-top">
+    <div id="outfit-preview"></div>
+    <div id="outfit-mode" hidden>
+      <button type="button" data-mode="flat" class="on">Flat lay</button>
+      <button type="button" data-mode="me">On me</button>
+    </div>
+  </div>
   <input id="outfit-name" placeholder="Name (optional)" maxlength="120" aria-label="Outfit name">
+  <section id="onme">
+    <div id="onme-photos" class="row"></div>
+    <button type="button" id="onme-render">Render on me</button>
+    <p class="hint" id="onme-status"></p>
+  </section>
   <div class="row">
     <button type="button" id="outfit-shuffle" class="ghost">🎲 Surprise me</button>
     <button type="button" id="outfit-clear" class="ghost">Clear</button>

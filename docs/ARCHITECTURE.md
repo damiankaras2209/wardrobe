@@ -25,6 +25,7 @@
 ## Data model
 `profiles` → `items` (name, category, color, season, notes, photo, thumb, cutout) and `person_photos`.
 `outfits` and `outfit_items` hold saved outfits (a named set of items; deleting an item removes it from outfits).
+`renders` holds try-on results: an outfit, a person photo, the garments used (`steps`), status and the result image.
 `jobs` is the work queue: kind (`cutout` today), item, status (`pending`, `running`, `done`, `failed`), error.
 Uploads are re-encoded: orientation fixed, longest side at most 2000 px, JPEG, plus a 480 px WebP thumbnail.
 
@@ -33,7 +34,15 @@ The worker (`tools/worker`) polls `POST /api/worker/claim?kinds=cutout`. The ser
 the job with a photo URL; the worker downloads it, does the work, and sends the result to
 `/api/worker/jobs/{id}/complete` (or `/fail`). A job claimed more than 10 minutes ago is handed out again, so
 closing the worker or shutting the desktop down never loses work. `/api/status` reports queue size and whether a
-worker has polled in the last 30 seconds; the web UI shows it. Try-on renders will be another job kind.
+worker has polled in the last 30 seconds; the web UI shows it.
+
+Try-on renders are a second job kind (`render`) stored in the `renders` table, which doubles as their queue.
+The server decides what to render: a dress, or a top (a jacket if there is no top) followed by bottoms. Shoes,
+accessories and anything else are listed as "not shown" in the UI. The claim response carries the person photo, the
+garments in order, and the URLs to report back to, so the worker needs no knowledge of the data model. The worker
+dresses the person one garment at a time, feeding each result into the next step. A render remembers which items and
+photo it was made from; when the outfit changes the render is marked outdated and the UI falls back to the flat lay.
+Asking again for an unchanged outfit returns the saved render instead of queuing a new one.
 There is no worker authentication, same as the rest of the app.
 
 ## Roadmap
@@ -41,5 +50,5 @@ There is no worker authentication, same as the rest of the app.
 2. **Done:** job queue and desktop worker, background removal for new items (`cutout`).
 3. **Done:** outfit builder: pick items, see a flat lay immediately, save outfits, "Surprise me" picks a random combination.
    The flat lay is drawn in the browser from the cutouts (items without one yet keep their photo background).
-4. Try-on renders queued to the worker (FASHN VTON 1.5, see `tools/tryon-test`), cached per outfit.
-5. Layered outfits (jacket over shirt), shoes and accessories alongside the render, tag suggestions via Ollama.
+4. **Done:** try-on renders queued to the worker (FASHN VTON 1.5, see `tools/tryon-test`), saved per outfit and photo.
+5. Ideas: layered outfits (jacket over shirt), shoes and accessories alongside the render, tag suggestions via Ollama, render all outfits at once.
