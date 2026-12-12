@@ -1,5 +1,7 @@
 .env
 data/
+__pycache__/
+.pytest_cache/
 tools/tryon-test/.venv/
 tools/tryon-test/fashn-vton-1.5/
 tools/tryon-test/weights/

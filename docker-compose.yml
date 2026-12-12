@@ -10,7 +10,7 @@ services:
       pull: true # also pick up base image security updates
     restart: unless-stopped
     ports:
-      - "${WARDROBE_PORT:-8080}:80"
+      - "${WARDROBE_PORT:-8080}:8000"
     volumes:
       - wardrobe-data:/data # database and photos, survives rebuilds
 

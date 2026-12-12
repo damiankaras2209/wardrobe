@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2937">
+<title>Wardrobe</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <select id="profile" aria-label="Profile"></select>
+  <button id="manage" class="ghost" title="Manage profiles" aria-label="Manage profiles">⚙</button>
+</header>
+<nav id="views">
+  <button data-view="clothes" class="on">Clothes</button>
+  <button data-view="people">Photos of me</button>
+</nav>
+<nav id="cats"></nav>
+<main>
+  <p id="empty" hidden></p>
+  <div id="grid"></div>
+</main>
+<button id="add" aria-label="Add">+</button>
+
+<dialog id="item-dlg">
+  <form method="dialog" id="item-form">
+    <h2 id="item-title">Add clothing</h2>
+    <div id="pick" class="row">
+      <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
+      <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+    </div>
+    <img id="preview" alt="" hidden>
+    <div id="fields">
+      <label>Name<input name="name" required maxlength="120" placeholder="e.g. Blue Oxford shirt"></label>
+      <label>Category<select name="category"></select></label>
+      <label>Color<input name="color" maxlength="40"></label>
+      <label>Season<select name="season"></select></label>
+      <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
+    </div>
+    <p class="error" id="item-error" role="alert"></p>
+    <div class="row end">
+      <button type="button" id="item-delete" class="danger">Delete</button>
+      <span class="grow"></span>
+      <button type="button" id="item-cancel" class="ghost">Cancel</button>
+      <button type="submit" id="item-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="people-dlg">
+  <h2>Photo of me</h2>
+  <p class="hint">Full body, standing straight, plain light background, fitted clothes. Used for outfit rendering later.</p>
+  <div class="row">
+    <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
+    <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+  </div>
+  <p class="error" id="people-error" role="alert"></p>
+  <div class="row end"><button type="button" id="people-cancel" class="ghost">Close</button></div>
+</dialog>
+
+<dialog id="profiles-dlg">
+  <h2>Profiles</h2>
+  <ul id="profile-list"></ul>
+  <form id="profile-form" class="row">
+    <input name="name" placeholder="New profile name" maxlength="60" required>
+    <button type="submit">Add</button>
+  </form>
+  <p class="error" id="profile-error" role="alert"></p>
+  <div class="row end"><button type="button" id="profiles-close" class="ghost">Close</button></div>
+</dialog>
+
+<dialog id="view-dlg"><img id="big" alt=""><div class="row end"><button type="button" id="view-close" class="ghost">Close</button></div></dialog>
+<script src="app.js"></script>
+</body>
+</html>
