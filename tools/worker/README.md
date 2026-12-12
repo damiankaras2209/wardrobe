@@ -23,6 +23,14 @@ full-body photo of yourself.
 Close the window whenever you like; waiting jobs stay queued. To start it with Windows, press
 Win+R, run `shell:startup`, and put a shortcut to `run.bat` there.
 
-GPU speed-up needs the NVIDIA CUDA 12 runtime and cuDNN 9 installed. Without them it runs on the CPU, which works but is slower.
+The GPU is used through PyTorch's own CUDA 12 libraries, so no separate CUDA install is needed. If the window shows an
+error like `cublasLt64_13.dll which is missing`, the wrong onnxruntime is installed (1.27 and newer are built for
+CUDA 13). Everything still works on the CPU, but to fix it, in this folder run:
+
+    .venv\Scripts\activate
+    pip uninstall -y onnxruntime onnxruntime-gpu
+    pip install "onnxruntime-gpu<1.27"
+
+When it works the window prints `Running on: CUDAExecutionProvider`.
 Use `run.bat --model u2net` to try a different background model, `--steps 50` for slower, higher-quality renders,
 or `--tryon off` to do background removal only.

@@ -10,6 +10,8 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 if not exist fashn-vton-1.5 git clone --depth 1 https://github.com/fashn-AI/fashn-vton-1.5 || goto :err
 pip install -e fashn-vton-1.5 || goto :err
 python fashn-vton-1.5\scripts\download_weights.py --weights-dir weights || goto :err
+REM make sure the CUDA 12 build of onnxruntime is the one installed (1.27+ needs CUDA 13)
+pip install --force-reinstall --no-deps "onnxruntime-gpu<1.27" || goto :err
 echo.
 echo Done. Start the worker with run.bat
 pause

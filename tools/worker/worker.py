@@ -126,6 +126,21 @@ class Engines:
     tryon: Optional[Callable] = None  # (person, garment, category, photo_type) -> image
 
 
+def preload_cuda() -> None:
+    """Let onnxruntime find the CUDA 12 libraries that PyTorch ships, instead of needing a system-wide CUDA install."""
+    try:
+        import torch  # noqa: F401  loading it puts its CUDA libraries into the process
+    except ImportError:
+        pass
+    try:
+        import onnxruntime
+
+        if hasattr(onnxruntime, "preload_dlls"):
+            onnxruntime.preload_dlls()
+    except Exception as e:  # no onnxruntime, or an old one: not fatal, it will fall back to the CPU
+        print(f"(CUDA preload skipped: {e})", flush=True)
+
+
 def make_remover(model: str):
     if model == "threshold":
         return threshold_remover
@@ -214,6 +229,7 @@ def main():
         sys.exit("Give the server address with --server http://host:port")
 
     client = Client(a.server)
+    preload_cuda()
     print("Loading background removal model (first run downloads it)...", flush=True)
     engines = Engines(remove=make_remover(a.model))
     if a.tryon == "fake":
