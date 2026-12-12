@@ -29,7 +29,7 @@ dialog label input,dialog label select,dialog label textarea{margin-top:3px;colo
 .row{display:flex;gap:8px;align-items:center;margin:10px 0}
 .row .btn{flex:1}
 .row.end{justify-content:flex-end}.grow{flex:1}
-#preview,#big{display:block;max-width:100%;max-height:50vh;margin:0 auto;border-radius:10px}
+#preview,#big{display:block;max-width:100%;max-height:50vh;margin:0 auto;border-radius:10px;object-fit:contain}
 #big{max-height:75vh}
 .error{color:var(--danger);min-height:1.2em;margin:4px 0}
 .hint{color:var(--muted);font-size:.9rem}
@@ -41,8 +41,8 @@ dialog label input,dialog label select,dialog label textarea{margin-top:3px;colo
 #status{margin:0 16px;padding:6px 12px;border-radius:8px;background:var(--card);border:1px solid var(--line);font-size:.9rem;color:var(--muted)}
 #drop{position:fixed;inset:0;z-index:1000;background:#0007;display:flex;align-items:center;justify-content:center;pointer-events:none}
 #drop div{border:3px dashed #fff;border-radius:20px;padding:40px 48px;color:#fff;font-size:1.3rem;background:#0006}
-#imgs{display:flex;gap:8px;justify-content:center}
-#imgs img{flex:1;min-width:0;max-width:50%}
+#imgs{display:flex;gap:8px;justify-content:center;align-items:flex-start}
+#imgs img{flex:1;min-width:0;max-width:50%;height:auto;object-fit:contain}
 #imgs img:only-child{max-width:100%}
 #cutout{background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/16px 16px}
 #cut-retry{margin-top:6px}
