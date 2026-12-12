@@ -364,6 +364,105 @@ async def fail_job(request):
     return JSONResponse({"ok": True})
 
 
+# ---------- outfits ----------
+
+MAX_OUTFIT_ITEMS = 20
+
+
+def load_outfits(conn, pid: int, oid: int | None = None) -> list[dict]:
+    sql, args = "SELECT * FROM outfits WHERE profile_id = ?", [pid]
+    if oid is not None:
+        sql, args = sql + " AND id = ?", args + [oid]
+    outfits = conn.execute(sql + " ORDER BY created_at DESC, id DESC", args).fetchall()
+    if not outfits:
+        return []
+    items = {r["id"]: item_out(r) for r in conn.execute(ITEM_SELECT + " WHERE items.profile_id = ?", (pid,))}
+    marks = ",".join("?" * len(outfits))
+    links = conn.execute(
+        f"SELECT outfit_id, item_id FROM outfit_items WHERE outfit_id IN ({marks}) ORDER BY rowid",
+        [o["id"] for o in outfits]).fetchall()
+    by_outfit: dict[int, list] = {o["id"]: [] for o in outfits}
+    for link in links:
+        if link["item_id"] in items:
+            by_outfit[link["outfit_id"]].append(items[link["item_id"]])
+    return [{"id": o["id"], "profile_id": pid, "name": o["name"], "created_at": o["created_at"],
+             "items": by_outfit[o["id"]]} for o in outfits]
+
+
+def checked_item_ids(conn, pid: int, raw) -> list[int]:
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "Pick at least one item.")
+    if len(raw) > MAX_OUTFIT_ITEMS:
+        raise HTTPException(400, f"An outfit can have at most {MAX_OUTFIT_ITEMS} items.")
+    try:
+        ids = list(dict.fromkeys(int(i) for i in raw))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Item ids must be numbers.")
+    marks = ",".join("?" * len(ids))
+    found = conn.execute(f"SELECT COUNT(*) FROM items WHERE profile_id = ? AND id IN ({marks})", [pid, *ids]).fetchone()[0]
+    if found != len(ids):
+        raise HTTPException(400, "Some items do not exist in this profile.")
+    return ids
+
+
+async def list_outfits(request):
+    pid = int(request.path_params["pid"])
+    conn = db.connect()
+    try:
+        require_profile(conn, pid)
+        return JSONResponse(load_outfits(conn, pid))
+    finally:
+        conn.close()
+
+
+async def create_outfit(request):
+    pid = int(request.path_params["pid"])
+    body = await read_json(request)
+    conn = db.connect()
+    try:
+        require_profile(conn, pid)
+        ids = checked_item_ids(conn, pid, body.get("item_ids"))
+        cur = conn.execute("INSERT INTO outfits(profile_id, name) VALUES (?, ?)", (pid, clean(body.get("name"), 120)))
+        conn.executemany("INSERT INTO outfit_items(outfit_id, item_id) VALUES (?, ?)", [(cur.lastrowid, i) for i in ids])
+        conn.commit()
+        return JSONResponse(load_outfits(conn, pid, cur.lastrowid)[0], status_code=201)
+    finally:
+        conn.close()
+
+
+async def update_outfit(request):
+    oid = int(request.path_params["oid"])
+    body = await read_json(request)
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM outfits WHERE id = ?", (oid,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Outfit not found.")
+        pid = row["profile_id"]
+        if "item_ids" in body:
+            ids = checked_item_ids(conn, pid, body["item_ids"])
+            conn.execute("DELETE FROM outfit_items WHERE outfit_id = ?", (oid,))
+            conn.executemany("INSERT INTO outfit_items(outfit_id, item_id) VALUES (?, ?)", [(oid, i) for i in ids])
+        if "name" in body:
+            conn.execute("UPDATE outfits SET name = ? WHERE id = ?", (clean(body["name"], 120), oid))
+        conn.commit()
+        return JSONResponse(load_outfits(conn, pid, oid)[0])
+    finally:
+        conn.close()
+
+
+async def delete_outfit(request):
+    oid = int(request.path_params["oid"])
+    conn = db.connect()
+    try:
+        if conn.execute("DELETE FROM outfits WHERE id = ?", (oid,)).rowcount == 0:
+            raise HTTPException(404, "Outfit not found.")
+        conn.commit()
+    finally:
+        conn.close()
+    return Response(status_code=204)
+
+
 # ---------- photos of the person (used later for try-on) ----------
 
 async def list_people(request):
@@ -445,6 +544,10 @@ app = Starlette(
         Route("/api/worker/claim", claim_job, methods=["POST"]),
         Route("/api/worker/jobs/{jid:int}/complete", complete_job, methods=["POST"]),
         Route("/api/worker/jobs/{jid:int}/fail", fail_job, methods=["POST"]),
+        Route("/api/profiles/{pid:int}/outfits", list_outfits, methods=["GET"]),
+        Route("/api/profiles/{pid:int}/outfits", create_outfit, methods=["POST"]),
+        Route("/api/outfits/{oid:int}", update_outfit, methods=["PATCH"]),
+        Route("/api/outfits/{oid:int}", delete_outfit, methods=["DELETE"]),
         Route("/api/profiles/{pid:int}/people", list_people, methods=["GET"]),
         Route("/api/profiles/{pid:int}/people", create_person_photo, methods=["POST"]),
         Route("/api/people/{phid:int}", delete_person_photo, methods=["DELETE"]),

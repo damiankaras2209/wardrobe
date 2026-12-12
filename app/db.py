@@ -52,6 +52,22 @@ MIGRATIONS = [
     CREATE INDEX jobs_item ON jobs(item_id, kind);
     INSERT INTO jobs(kind, item_id) SELECT 'cutout', id FROM items WHERE cutout IS NULL;
     """,
+    # Saved outfits: a named set of items.
+    """
+    CREATE TABLE outfits (
+        id INTEGER PRIMARY KEY,
+        profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        name TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL DEFAULT (unixepoch())
+    );
+    CREATE INDEX outfits_profile ON outfits(profile_id);
+    CREATE TABLE outfit_items (
+        outfit_id INTEGER NOT NULL REFERENCES outfits(id) ON DELETE CASCADE,
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        PRIMARY KEY (outfit_id, item_id)
+    );
+    CREATE INDEX outfit_items_item ON outfit_items(item_id);
+    """,
 ]
 
 

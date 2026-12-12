@@ -1,7 +1,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const state = {
   profiles: [], pid: null, meta: { categories: [], seasons: [] }, view: "clothes", cat: "all",
-  items: [], photos: [], editing: null, file: null, queue: [], busy: null,
+  items: [], photos: [], outfits: [], build: null, editing: null, file: null, queue: [], busy: null,
 };
 
 async function api(path, opts) {
@@ -38,15 +38,16 @@ async function loadProfiles() {
 }
 
 async function loadContent() {
-  if (state.pid == null) { state.items = []; state.photos = []; return render(); }
-  if (state.view === "clothes") state.items = await api(`/profiles/${state.pid}/items`);
-  else state.photos = await api(`/profiles/${state.pid}/people`);
+  if (state.pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
+  if (state.view === "people") state.photos = await api(`/profiles/${state.pid}/people`);
+  else state.items = await api(`/profiles/${state.pid}/items`);
+  if (state.view === "outfits") state.outfits = await api(`/profiles/${state.pid}/outfits`);
   render();
 }
 
 function render() {
-  const clothes = state.view === "clothes";
-  document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.view === state.view));
+  const view = state.view, clothes = view === "clothes";
+  document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
   const cats = ["all", ...state.meta.categories];
   $("#cats").hidden = !clothes;
   $("#cats").replaceChildren(...cats.map(c => {
@@ -54,20 +55,117 @@ function render() {
     b.onclick = () => { state.cat = c; render(); };
     return b;
   }));
-  const list = clothes ? state.items.filter(i => state.cat === "all" || i.category === state.cat) : state.photos;
+  const list = clothes ? state.items.filter(i => state.cat === "all" || i.category === state.cat)
+    : view === "outfits" ? state.outfits : state.photos;
   const empty = $("#empty");
   empty.hidden = list.length > 0;
   empty.textContent = state.pid == null ? "Create a profile to start (⚙ at the top)."
-    : clothes ? "No clothes here yet. Tap + or drop photos here." : "No photos yet. Tap + or drop a full-body photo of yourself here.";
+    : clothes ? "No clothes here yet. Tap + or drop photos here."
+    : view === "outfits" ? (state.items.length ? "No outfits yet. Tap + to put one together." : "Add some clothes first, then build outfits here.")
+    : "No photos yet. Tap + or drop a full-body photo of yourself here.";
   $("#add").hidden = state.pid == null;
   $("#grid").replaceChildren(...list.map(x => {
+    if (view === "outfits") {
+      const card = el("button", { className: "card", type: "button" }, flatLay(x.items));
+      card.append(el("div", { className: "info" }, x.name || "Outfit", el("small", { textContent: x.items.map(i => i.name).join(", ") })));
+      card.onclick = () => openBuilder(x);
+      return card;
+    }
     const img = el("img", { src: x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
     const card = el("button", { className: "card", type: "button" }, img);
-    if (clothes) card.append(el("div", {}, x.name, el("small", { textContent: [label(x.category), x.color].filter(Boolean).join(" · ") })));
+    if (clothes) card.append(el("div", { className: "info" }, x.name, el("small", { textContent: [label(x.category), x.color].filter(Boolean).join(" · ") })));
     card.onclick = () => clothes ? openItem(x) : openBig(x);
     return card;
   }));
 }
+
+// ----- flat lay: items placed like clothes laid out on the floor -----
+// Slot = [left, top, width, height] in percent of a 3:4 canvas.
+const SLOTS = {
+  top: [16, 3, 50, 38], outerwear: [50, 6, 46, 42], bottom: [22, 42, 46, 40],
+  "one-piece": [20, 4, 60, 68], shoes: [24, 83, 52, 15], accessory: [70, 52, 26, 26],
+};
+const SLOTS_DRESS = {
+  "one-piece": [14, 4, 56, 74], outerwear: [56, 6, 42, 44], accessory: [74, 30, 22, 18],
+  top: [72, 52, 26, 20], bottom: [72, 74, 26, 20], shoes: [24, 83, 52, 15],
+};
+function flatLay(items) {
+  const root = el("div", { className: "flat" });
+  if (!items.length) { root.append(el("p", { className: "hint", textContent: "Pick items below" })); return root; }
+  const slots = items.some(i => i.category === "one-piece") ? SLOTS_DRESS : SLOTS;
+  for (const [cat, [l, t, w, h]] of Object.entries(slots)) {
+    const group = items.filter(i => i.category === cat);
+    if (!group.length) continue;
+    const slot = el("div", { className: "slot" });
+    slot.style.cssText = `left:${l}%;top:${t}%;width:${w}%;height:${h}%`;
+    // Photos without a cutout yet keep their background; multiply hides a white one.
+    group.forEach(i => slot.append(el("img", { src: i.cutout_url || i.photo_url, alt: i.name, className: i.cutout_url ? "" : "raw" })));
+    root.append(slot);
+  }
+  return root;
+}
+
+// ----- outfit builder -----
+function openBuilder(outfit) {
+  state.build = { id: outfit ? outfit.id : null, ids: outfit ? outfit.items.map(i => i.id) : [], cat: "all" };
+  $("#outfit-title").textContent = outfit ? "Edit outfit" : "New outfit";
+  $("#outfit-name").value = outfit ? outfit.name : "";
+  $("#outfit-error").textContent = "";
+  $("#outfit-delete").hidden = !outfit;
+  renderBuilder();
+  $("#outfit-dlg").showModal();
+}
+function renderBuilder() {
+  const bd = state.build;
+  const chosen = bd.ids.map(id => state.items.find(i => i.id === id)).filter(Boolean);
+  $("#outfit-preview").replaceChildren(flatLay(chosen));
+  $("#outfit-cats").replaceChildren(...["all", ...state.meta.categories].map(c => {
+    const b = el("button", { type: "button", textContent: c === "all" ? "All" : label(c), className: c === bd.cat ? "on" : "" });
+    b.onclick = () => { bd.cat = c; renderBuilder(); };
+    return b;
+  }));
+  const shown = state.items.filter(i => bd.cat === "all" || i.category === bd.cat);
+  $("#outfit-picker").replaceChildren(...(shown.length ? shown : []).map(i => {
+    const b = el("button", { type: "button", className: "pick" + (bd.ids.includes(i.id) ? " on" : ""), title: i.name },
+      el("img", { src: i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
+    b.onclick = () => {
+      bd.ids = bd.ids.includes(i.id) ? bd.ids.filter(x => x !== i.id) : [...bd.ids, i.id];
+      renderBuilder();
+    };
+    return b;
+  }));
+  if (!shown.length) $("#outfit-picker").append(el("p", { className: "hint", textContent: "Nothing in this category yet." }));
+}
+function surprise() {
+  const by = c => state.items.filter(i => i.category === c);
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const chosen = [], tops = by("top"), bottoms = by("bottom"), dresses = by("one-piece");
+  if (dresses.length && (!(tops.length && bottoms.length) || Math.random() < 0.25)) chosen.push(pick(dresses));
+  else { if (tops.length) chosen.push(pick(tops)); if (bottoms.length) chosen.push(pick(bottoms)); }
+  if (by("shoes").length) chosen.push(pick(by("shoes")));
+  if (by("outerwear").length && Math.random() < 0.4) chosen.push(pick(by("outerwear")));
+  state.build.ids = chosen.map(i => i.id);
+  renderBuilder();
+}
+$("#outfit-shuffle").onclick = surprise;
+$("#outfit-clear").onclick = () => { state.build.ids = []; renderBuilder(); };
+$("#outfit-cancel").onclick = () => $("#outfit-dlg").close();
+$("#outfit-save").onclick = async () => {
+  const bd = state.build, err = $("#outfit-error");
+  if (!bd.ids.length) { err.textContent = "Pick at least one item."; return; }
+  const body = { name: $("#outfit-name").value, item_ids: bd.ids };
+  try {
+    if (bd.id) await api(`/outfits/${bd.id}`, jsonOpts("PATCH", body));
+    else await api(`/profiles/${state.pid}/outfits`, jsonOpts("POST", body));
+    $("#outfit-dlg").close();
+    await loadContent();
+  } catch (e) { err.textContent = e.message; }
+};
+$("#outfit-delete").onclick = async () => {
+  if (!confirm("Delete this outfit? The clothes stay.")) return;
+  try { await api(`/outfits/${state.build.id}`, { method: "DELETE" }); $("#outfit-dlg").close(); await loadContent(); }
+  catch (e) { $("#outfit-error").textContent = e.message; }
+};
 
 // ----- worker status (background removal runs on the desktop) -----
 async function pollStatus() {
@@ -79,7 +177,7 @@ async function pollStatus() {
     box.textContent = !waiting ? "" : s.worker_online
       ? `Desktop worker is removing backgrounds (${waiting} left)…`
       : `${waiting} photo${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
-    if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg")) await loadContent();
+    if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg") && !isOpen("#outfit-dlg")) await loadContent();
     state.busy = waiting;
   } catch (e) { /* server restarting: try again next time */ }
 }
@@ -147,7 +245,7 @@ function nextQueued() {
 // Photos from "choose file" (several allowed), the camera, or drag and drop.
 function addFiles(files) {
   files = files.filter(f => f.type.startsWith("image/"));
-  if (!files.length || state.pid == null) return;
+  if (!files.length || state.pid == null || state.view === "outfits" || isOpen("#outfit-dlg")) return;
   if (state.view === "people" || isOpen("#people-dlg")) return uploadPeople(files);
   if (isOpen("#item-dlg") && state.editing) return; // editing another item
   if (isOpen("#item-dlg") && state.file) { // already filling in a form: line these up for after it
@@ -273,14 +371,18 @@ window.addEventListener("dragleave", e => {
 window.addEventListener("drop", e => {
   if (!hasFiles(e)) return;
   e.preventDefault(); dragDepth = 0; $("#drop").hidden = true;
-  if (isOpen("#profiles-dlg") || isOpen("#view-dlg")) return;
+  if (isOpen("#profiles-dlg") || isOpen("#view-dlg") || isOpen("#outfit-dlg")) return;
   addFiles([...e.dataTransfer.files]);
 });
 
 // ----- wiring -----
 $("#profile").onchange = e => { state.pid = Number(e.target.value); remember("profile", state.pid); loadContent(); };
 document.querySelectorAll("#views button").forEach(b => b.onclick = () => { state.view = b.dataset.view; loadContent(); });
-$("#add").onclick = () => state.view === "clothes" ? (state.queue = [], openItem(null)) : ($("#people-error").textContent = "", $("#people-dlg").showModal());
+$("#add").onclick = () => {
+  if (state.view === "clothes") { state.queue = []; openItem(null); }
+  else if (state.view === "outfits") openBuilder(null);
+  else { $("#people-error").textContent = ""; $("#people-dlg").showModal(); }
+};
 $("#pick input:not([capture])").multiple = true;
 
 (async () => {

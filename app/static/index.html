@@ -17,6 +17,7 @@
 <div id="status" role="status" hidden></div>
 <nav id="views">
   <button data-view="clothes" class="on">Clothes</button>
+  <button data-view="outfits">Outfits</button>
   <button data-view="people">Photos of me</button>
 </nav>
 <nav id="cats"></nav>
@@ -59,6 +60,25 @@
       <button type="submit" id="item-save">Save</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="outfit-dlg">
+  <h2 id="outfit-title">New outfit</h2>
+  <div id="outfit-preview"></div>
+  <input id="outfit-name" placeholder="Name (optional)" maxlength="120" aria-label="Outfit name">
+  <div class="row">
+    <button type="button" id="outfit-shuffle" class="ghost">🎲 Surprise me</button>
+    <button type="button" id="outfit-clear" class="ghost">Clear</button>
+  </div>
+  <nav id="outfit-cats"></nav>
+  <div id="outfit-picker"></div>
+  <p class="error" id="outfit-error" role="alert"></p>
+  <div class="row end">
+    <button type="button" id="outfit-delete" class="danger">Delete</button>
+    <span class="grow"></span>
+    <button type="button" id="outfit-cancel" class="ghost">Cancel</button>
+    <button type="button" id="outfit-save">Save</button>
+  </div>
 </dialog>
 
 <dialog id="people-dlg">

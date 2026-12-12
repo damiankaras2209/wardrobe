@@ -24,6 +24,7 @@
 
 ## Data model
 `profiles` → `items` (name, category, color, season, notes, photo, thumb, cutout) and `person_photos`.
+`outfits` and `outfit_items` hold saved outfits (a named set of items; deleting an item removes it from outfits).
 `jobs` is the work queue: kind (`cutout` today), item, status (`pending`, `running`, `done`, `failed`), error.
 Uploads are re-encoded: orientation fixed, longest side at most 2000 px, JPEG, plus a 480 px WebP thumbnail.
 
@@ -38,6 +39,7 @@ There is no worker authentication, same as the rest of the app.
 ## Roadmap
 1. **Done:** profiles, wardrobe database, photo upload (camera, file picker, drag and drop), web UI.
 2. **Done:** job queue and desktop worker, background removal for new items (`cutout`).
-3. Outfit builder: pick items, see a flat lay immediately.
+3. **Done:** outfit builder: pick items, see a flat lay immediately, save outfits, "Surprise me" picks a random combination.
+   The flat lay is drawn in the browser from the cutouts (items without one yet keep their photo background).
 4. Try-on renders queued to the worker (FASHN VTON 1.5, see `tools/tryon-test`), cached per outfit.
 5. Layered outfits (jacket over shirt), shoes and accessories alongside the render, tag suggestions via Ollama.
