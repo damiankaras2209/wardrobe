@@ -1,2 +1,8 @@
 .env
 data/
+tools/tryon-test/.venv/
+tools/tryon-test/fashn-vton-1.5/
+tools/tryon-test/weights/
+tools/tryon-test/person/
+tools/tryon-test/garments/
+tools/tryon-test/results/
