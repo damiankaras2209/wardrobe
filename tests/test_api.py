@@ -1,69 +1,9 @@
-"""End-to-end tests: start the real server on a free port and talk to it over HTTP."""
+"""End-to-end tests: the real server on a free port, talked to over HTTP."""
 import io
-import json
-import os
-import socket
-import tempfile
-import threading
-import time
-import urllib.error
-import urllib.request
-import uuid
 
-import pytest
 from PIL import Image
 
-
-@pytest.fixture(scope="module")
-def base():
-    os.environ["WARDROBE_DATA"] = tempfile.mkdtemp()
-    import uvicorn
-    from app.main import app
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(5)
-
-
-def call(base, method, path, body=None, fields=None, photo=None):
-    headers, data = {}, None
-    if body is not None:
-        data, headers = json.dumps(body).encode(), {"Content-Type": "application/json"}
-    elif fields is not None or photo is not None:
-        boundary = uuid.uuid4().hex
-        parts = b""
-        for k, v in (fields or {}).items():
-            parts += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
-        if photo is not None:
-            parts += (f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; filename="x.bin"\r\n'
-                      "Content-Type: application/octet-stream\r\n\r\n").encode() + photo + b"\r\n"
-        data = parts + f"--{boundary}--\r\n".encode()
-        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-    req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req) as r:
-            raw = r.read()
-            return r.status, (json.loads(raw) if raw and r.headers["content-type"].startswith("application/json") else raw)
-    except urllib.error.HTTPError as e:
-        raw = e.read()
-        return e.code, (json.loads(raw) if raw else None)
-
-
-def png(w=300, h=200, mode="RGB"):
-    buf = io.BytesIO()
-    Image.new(mode, (w, h), (200, 30, 30) if mode == "RGB" else (200, 30, 30, 0)).save(buf, "PNG")
-    return buf.getvalue()
-
+from tests.helpers import call, drain, png
 
 ITEM = {"name": "Blue shirt", "category": "top", "season": "summer", "color": "blue", "notes": "cotton"}
 

@@ -1,5 +1,6 @@
 """Wardrobe backend: profiles, clothing items and photos of people. JSON API under /api."""
 import shutil
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,10 +13,18 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import db
-from .images import save_upload
+from .images import save_cutout, save_upload
 
 MAX_UPLOAD = 25 * 1024 * 1024
 STATIC = Path(__file__).parent / "static"
+STALE_SECONDS = 600  # a job claimed this long ago is assumed abandoned and handed out again
+ONLINE_SECONDS = 30  # worker counts as online if it asked for work this recently
+KINDS = {"cutout"}
+WORKER_SEEN = {"t": 0.0}
+ITEM_SELECT = """SELECT items.*,
+  (SELECT status FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_status,
+  (SELECT error FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_error
+  FROM items"""
 
 
 def err(message: str, status: int = 400) -> JSONResponse:
@@ -47,6 +56,8 @@ def item_out(r) -> dict:
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
+        "cutout_status": "done" if r["cutout"] else (r["cutout_status"] or "none"),
+        "cutout_error": r["cutout_error"] or "",
         "created_at": r["created_at"],
     }
 
@@ -66,8 +77,8 @@ def require_profile(conn, pid: int):
     return row
 
 
-async def read_photo(form) -> bytes:
-    upload = form.get("photo")
+async def read_upload(form, field: str = "photo") -> bytes:
+    upload = form.get(field)
     if upload is None or not hasattr(upload, "read"):
         raise HTTPException(400, "A photo is required.")
     data = await upload.read()
@@ -76,6 +87,9 @@ async def read_photo(form) -> bytes:
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "Photo is larger than 25 MB.")
     return data
+
+
+read_photo = read_upload
 
 
 def remove_files(profile_id: int, kind: str, *names) -> None:
@@ -182,10 +196,10 @@ async def list_items(request):
     conn = db.connect()
     try:
         require_profile(conn, pid)
-        sql, args = "SELECT * FROM items WHERE profile_id = ?", [pid]
+        sql, args = ITEM_SELECT + " WHERE items.profile_id = ?", [pid]
         if category:
-            sql, args = sql + " AND category = ?", args + [category]
-        rows = conn.execute(sql + " ORDER BY created_at DESC, id DESC", args).fetchall()
+            sql, args = sql + " AND items.category = ?", args + [category]
+        rows = conn.execute(sql + " ORDER BY items.created_at DESC, items.id DESC", args).fetchall()
         return JSONResponse([item_out(r) for r in rows])
     finally:
         conn.close()
@@ -210,15 +224,16 @@ async def create_item(request):
         cur = conn.execute(
             "INSERT INTO items(profile_id, name, category, color, season, notes, photo, thumb) VALUES (?,?,?,?,?,?,?,?)",
             (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], photo, thumb))
+        conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
         conn.commit()
-        row = conn.execute("SELECT * FROM items WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = get_item(conn, cur.lastrowid)
         return JSONResponse(item_out(row), status_code=201)
     finally:
         conn.close()
 
 
 def get_item(conn, iid: int):
-    row = conn.execute("SELECT * FROM items WHERE id = ?", (iid,)).fetchone()
+    row = conn.execute(ITEM_SELECT + " WHERE items.id = ?", (iid,)).fetchone()
     if row is None:
         raise HTTPException(404, "Item not found.")
     return row
@@ -250,6 +265,103 @@ async def delete_item(request):
         conn.close()
     remove_files(row["profile_id"], "items", row["photo"], row["thumb"], row["cutout"])
     return Response(status_code=204)
+
+
+async def reprocess_item(request):
+    """Queue background removal again (after a failure, or to redo a bad result)."""
+    iid = int(request.path_params["iid"])
+    conn = db.connect()
+    try:
+        get_item(conn, iid)
+        active = conn.execute(
+            "SELECT 1 FROM jobs WHERE item_id = ? AND kind = 'cutout' AND status IN ('pending','running')", (iid,)
+        ).fetchone()
+        if not active:
+            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (iid,))
+            conn.commit()
+        return JSONResponse(item_out(get_item(conn, iid)))
+    finally:
+        conn.close()
+
+
+# ---------- worker API (used by tools/worker on the desktop) ----------
+
+async def status(request):
+    conn = db.connect()
+    try:
+        counts = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status")}
+    finally:
+        conn.close()
+    online = time.time() - WORKER_SEEN["t"] < ONLINE_SECONDS
+    return JSONResponse({"worker_online": online, "pending": counts.get("pending", 0), "running": counts.get("running", 0)})
+
+
+async def claim_job(request):
+    kinds = [k for k in request.query_params.get("kinds", "cutout").split(",") if k in KINDS]
+    if not kinds:
+        return err("No supported job kinds requested.")
+    WORKER_SEEN["t"] = time.time()
+    marks = ",".join("?" * len(kinds))
+    conn = db.connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")  # two workers must never get the same job
+        job = conn.execute(
+            f"SELECT * FROM jobs WHERE kind IN ({marks}) AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
+            " ORDER BY id LIMIT 1", [*kinds, time.time() - STALE_SECONDS]).fetchone()
+        if job is None:
+            conn.rollback()
+            return Response(status_code=204)
+        conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (time.time(), job["id"]))
+        item = conn.execute("SELECT * FROM items WHERE id = ?", (job["item_id"],)).fetchone()
+        conn.commit()
+        return JSONResponse({
+            "id": job["id"], "kind": job["kind"], "item_id": item["id"],
+            "photo_url": url(item["profile_id"], "items", item["photo"]),
+        })
+    finally:
+        conn.close()
+
+
+async def complete_job(request):
+    jid = int(request.path_params["jid"])
+    async with request.form() as form:
+        data = await read_upload(form, "result")
+    conn = db.connect()
+    try:
+        job = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+        if job is None:
+            raise HTTPException(404, "Job not found (the item may have been deleted).")
+        if job["status"] == "done":
+            raise HTTPException(409, "Job is already done.")
+        item = get_item(conn, job["item_id"])
+        try:
+            name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(item["profile_id"]) / "items")
+        except ValueError as e:
+            return err(str(e))
+        changed = conn.execute("UPDATE items SET cutout = ? WHERE id = ?", (name, item["id"])).rowcount
+        conn.execute("UPDATE jobs SET status = 'done', error = '' WHERE id = ?", (jid,))
+        conn.commit()
+    finally:
+        conn.close()
+    if not changed:
+        remove_files(item["profile_id"], "items", name)
+    else:
+        remove_files(item["profile_id"], "items", item["cutout"])  # the replaced one, if any
+    return JSONResponse({"ok": True})
+
+
+async def fail_job(request):
+    jid = int(request.path_params["jid"])
+    message = clean((await read_json(request)).get("error"), 300) or "Unknown error"
+    conn = db.connect()
+    try:
+        done = conn.execute("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status != 'done'", (message, jid)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if not done:
+        raise HTTPException(404, "Job not found.")
+    return JSONResponse({"ok": True})
 
 
 # ---------- photos of the person (used later for try-on) ----------
@@ -328,6 +440,11 @@ app = Starlette(
         Route("/api/profiles/{pid:int}/items", create_item, methods=["POST"]),
         Route("/api/items/{iid:int}", update_item, methods=["PATCH"]),
         Route("/api/items/{iid:int}", delete_item, methods=["DELETE"]),
+        Route("/api/items/{iid:int}/reprocess", reprocess_item, methods=["POST"]),
+        Route("/api/status", status),
+        Route("/api/worker/claim", claim_job, methods=["POST"]),
+        Route("/api/worker/jobs/{jid:int}/complete", complete_job, methods=["POST"]),
+        Route("/api/worker/jobs/{jid:int}/fail", fail_job, methods=["POST"]),
         Route("/api/profiles/{pid:int}/people", list_people, methods=["GET"]),
         Route("/api/profiles/{pid:int}/people", create_person_photo, methods=["POST"]),
         Route("/api/people/{phid:int}", delete_person_photo, methods=["DELETE"]),

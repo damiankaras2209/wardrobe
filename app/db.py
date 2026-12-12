@@ -37,6 +37,21 @@ MIGRATIONS = [
     );
     CREATE INDEX person_photos_profile ON person_photos(profile_id);
     """,
+    # Work queue for the desktop worker (background removal now, try-on renders later).
+    """
+    CREATE TABLE jobs (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        error TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL DEFAULT (unixepoch()),
+        claimed_at REAL
+    );
+    CREATE INDEX jobs_status ON jobs(status, kind);
+    CREATE INDEX jobs_item ON jobs(item_id, kind);
+    INSERT INTO jobs(kind, item_id) SELECT 'cutout', id FROM items WHERE cutout IS NULL;
+    """,
 ]
 
 

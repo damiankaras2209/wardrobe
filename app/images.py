@@ -36,3 +36,18 @@ def save_upload(data: bytes, dest_dir: Path) -> tuple[str, str]:
     small.thumbnail((THUMB_SIDE, THUMB_SIDE), Image.LANCZOS)
     small.save(dest_dir / thumb, "WEBP", quality=80)
     return photo, thumb
+
+
+def save_cutout(data: bytes, dest_dir: Path) -> str:
+    """Store a transparent PNG produced by the worker. Returns the file name. Raises ValueError."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
+        raise ValueError("The result is not a readable image.") from e
+    img = img.convert("RGBA")
+    img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}_cut.png"
+    img.save(dest_dir / name, "PNG", optimize=True)
+    return name

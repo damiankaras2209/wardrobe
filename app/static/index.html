@@ -14,6 +14,7 @@
   <select id="profile" aria-label="Profile"></select>
   <button id="manage" class="ghost" title="Manage profiles" aria-label="Manage profiles">⚙</button>
 </header>
+<div id="status" role="status" hidden></div>
 <nav id="views">
   <button data-view="clothes" class="on">Clothes</button>
   <button data-view="people">Photos of me</button>
@@ -24,15 +25,25 @@
   <div id="grid"></div>
 </main>
 <button id="add" aria-label="Add">+</button>
+<div id="drop" hidden><div>Drop photos to add them</div></div>
 
 <dialog id="item-dlg">
   <form method="dialog" id="item-form">
     <h2 id="item-title">Add clothing</h2>
-    <div id="pick" class="row">
-      <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
-      <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+    <div id="pick">
+      <div class="row">
+        <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+      </div>
+      <p class="hint">Or drag and drop photos onto this page.</p>
     </div>
-    <img id="preview" alt="" hidden>
+    <p id="queue-note" class="hint" hidden></p>
+    <div id="imgs">
+      <img id="preview" alt="" hidden>
+      <img id="cutout" alt="Background removed" hidden>
+    </div>
+    <p id="cut-status" class="hint" hidden></p>
+    <button type="button" id="cut-retry" class="ghost" hidden>Remove background again</button>
     <div id="fields">
       <label>Name<input name="name" required maxlength="120" placeholder="e.g. Blue Oxford shirt"></label>
       <label>Category<select name="category"></select></label>
@@ -55,8 +66,9 @@
   <p class="hint">Full body, standing straight, plain light background, fitted clothes. Used for outfit rendering later.</p>
   <div class="row">
     <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
-    <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+    <label class="btn">🖼 Choose file<input type="file" accept="image/*" multiple hidden></label>
   </div>
+  <p class="hint">Or drag and drop photos onto this page.</p>
   <p class="error" id="people-error" role="alert"></p>
   <div class="row end"><button type="button" id="people-cancel" class="ghost">Close</button></div>
 </dialog>

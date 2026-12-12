@@ -1,5 +1,8 @@
 const $ = (s, r = document) => r.querySelector(s);
-const state = { profiles: [], pid: null, meta: { categories: [], seasons: [] }, view: "clothes", cat: "all", items: [], photos: [], editing: null, file: null };
+const state = {
+  profiles: [], pid: null, meta: { categories: [], seasons: [] }, view: "clothes", cat: "all",
+  items: [], photos: [], editing: null, file: null, queue: [], busy: null,
+};
 
 async function api(path, opts) {
   const r = await fetch("/api" + path, opts);
@@ -19,6 +22,7 @@ function el(tag, props = {}, ...kids) {
 }
 function remember(key, value) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (e) {} }
 function recall(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+const isOpen = sel => $(sel).open;
 
 async function loadProfiles() {
   state.profiles = await api("/profiles");
@@ -54,7 +58,7 @@ function render() {
   const empty = $("#empty");
   empty.hidden = list.length > 0;
   empty.textContent = state.pid == null ? "Create a profile to start (⚙ at the top)."
-    : clothes ? "No clothes here yet. Tap + to add the first one." : "No photos yet. Tap + to add a full-body photo of yourself.";
+    : clothes ? "No clothes here yet. Tap + or drop photos here." : "No photos yet. Tap + or drop a full-body photo of yourself here.";
   $("#add").hidden = state.pid == null;
   $("#grid").replaceChildren(...list.map(x => {
     const img = el("img", { src: x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
@@ -65,15 +69,44 @@ function render() {
   }));
 }
 
+// ----- worker status (background removal runs on the desktop) -----
+async function pollStatus() {
+  try {
+    const s = await api("/status");
+    const waiting = s.pending + s.running;
+    const box = $("#status");
+    box.hidden = waiting === 0;
+    box.textContent = !waiting ? "" : s.worker_online
+      ? `Desktop worker is removing backgrounds (${waiting} left)…`
+      : `${waiting} photo${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
+    if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg")) await loadContent();
+    state.busy = waiting;
+  } catch (e) { /* server restarting: try again next time */ }
+}
+setInterval(pollStatus, 5000);
+
 // ----- clothing dialog -----
-function bindPick(root, onFile) {
-  root.querySelectorAll('input[type=file]').forEach(inp => inp.onchange = () => {
-    if (inp.files[0]) onFile(inp.files[0]);
+function bindPick(root, onFiles) {
+  root.querySelectorAll("input[type=file]").forEach(inp => inp.onchange = () => {
+    const files = [...inp.files];
     inp.value = "";
+    if (files.length) onFiles(files);
   });
 }
 function fillSelect(sel, values, current) {
   sel.replaceChildren(...values.map(v => el("option", { value: v, textContent: label(v), selected: v === current })));
+}
+function showCutStatus(item) {
+  const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
+  cut.hidden = !(item && item.cutout_url);
+  if (item && item.cutout_url) cut.src = item.cutout_url;
+  const text = !item ? "" : {
+    pending: "Background removal is waiting for the desktop worker.",
+    running: "Background is being removed…",
+    failed: "Background removal failed: " + item.cutout_error,
+  }[item.cutout_status] || "";
+  note.hidden = !text; note.textContent = text;
+  retry.hidden = !item || !["failed", "done"].includes(item.cutout_status);
 }
 function openItem(item) {
   const dlg = $("#item-dlg"), f = $("#item-form");
@@ -91,16 +124,44 @@ function openItem(item) {
   const pv = $("#preview");
   pv.hidden = !item;
   pv.src = item ? item.photo_url : "";
-  dlg.showModal();
+  showCutStatus(item);
+  const note = $("#queue-note");
+  note.hidden = !(state.queue.length && !item);
+  note.textContent = `${state.queue.length} more photo${state.queue.length === 1 ? "" : "s"} waiting after this one.`;
+  if (!dlg.open) dlg.showModal();
 }
-bindPick($("#pick"), file => {
+function setFile(file) {
   state.file = file;
   const pv = $("#preview");
   pv.src = URL.createObjectURL(file); pv.hidden = false;
   $("#pick").hidden = true; $("#fields").hidden = false; $("#item-save").hidden = false;
   $("#item-form").name.focus();
-});
-$("#item-cancel").onclick = () => $("#item-dlg").close();
+}
+// Take the next photo from the queue, or close the dialog when there is none.
+function nextQueued() {
+  const file = state.queue.shift();
+  if (!file) { if (isOpen("#item-dlg")) $("#item-dlg").close(); return; }
+  openItem(null);
+  setFile(file);
+}
+// Photos from "choose file" (several allowed), the camera, or drag and drop.
+function addFiles(files) {
+  files = files.filter(f => f.type.startsWith("image/"));
+  if (!files.length || state.pid == null) return;
+  if (state.view === "people" || isOpen("#people-dlg")) return uploadPeople(files);
+  if (isOpen("#item-dlg") && state.editing) return; // editing another item
+  if (isOpen("#item-dlg") && state.file) { // already filling in a form: line these up for after it
+    state.queue.push(...files);
+    $("#queue-note").hidden = false;
+    $("#queue-note").textContent = `${state.queue.length} more photo${state.queue.length === 1 ? "" : "s"} waiting after this one.`;
+    return;
+  }
+  state.queue.push(...files);
+  nextQueued();
+}
+bindPick($("#pick"), addFiles);
+$("#item-cancel").onclick = () => { state.queue = []; $("#item-dlg").close(); };
+$("#item-dlg").addEventListener("close", () => { state.queue = []; });
 $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
@@ -114,8 +175,10 @@ $("#item-form").onsubmit = async e => {
       fd.append("photo", state.file);
       await api(`/profiles/${state.pid}/items`, { method: "POST", body: fd });
     }
-    $("#item-dlg").close();
+    state.file = null;
     await loadProfiles();
+    if (state.queue.length) nextQueued(); else $("#item-dlg").close();
+    pollStatus();
   } catch (err) { $("#item-error").textContent = err.message; }
   btn.disabled = false;
 };
@@ -123,6 +186,13 @@ $("#item-delete").onclick = async () => {
   if (!confirm(`Delete "${state.editing.name}"?`)) return;
   try { await api(`/items/${state.editing.id}`, { method: "DELETE" }); $("#item-dlg").close(); await loadProfiles(); }
   catch (err) { $("#item-error").textContent = err.message; }
+};
+$("#cut-retry").onclick = async () => {
+  try {
+    state.editing = await api(`/items/${state.editing.id}/reprocess`, { method: "POST" });
+    showCutStatus(state.editing); $("#cutout").hidden = true;
+    pollStatus();
+  } catch (err) { $("#item-error").textContent = err.message; }
 };
 
 // ----- photos of me -----
@@ -138,14 +208,21 @@ function openBig(photo) {
   $("#view-dlg").onclose = () => del.remove();
   $("#view-dlg").showModal();
 }
-bindPick($("#people-dlg"), async file => {
-  $("#people-error").textContent = "Uploading…";
-  try {
-    const fd = new FormData(); fd.append("photo", file);
-    await api(`/profiles/${state.pid}/people`, { method: "POST", body: fd });
-    $("#people-dlg").close(); await loadContent();
-  } catch (err) { $("#people-error").textContent = err.message; }
-});
+async function uploadPeople(files) {
+  const err = $("#people-error");
+  err.textContent = "";
+  for (const [i, file] of files.entries()) {
+    err.textContent = `Uploading ${i + 1} of ${files.length}…`;
+    try {
+      const fd = new FormData(); fd.append("photo", file);
+      await api(`/profiles/${state.pid}/people`, { method: "POST", body: fd });
+    } catch (e) { err.textContent = `${file.name}: ${e.message}`; await loadContent(); return; }
+  }
+  err.textContent = "";
+  if (isOpen("#people-dlg")) $("#people-dlg").close();
+  await loadContent();
+}
+bindPick($("#people-dlg"), uploadPeople);
 $("#people-cancel").onclick = () => $("#people-dlg").close();
 
 // ----- profiles -----
@@ -180,15 +257,37 @@ $("#profile-form").onsubmit = async e => {
   });
 };
 
+// ----- drag and drop anywhere on the page -----
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+window.addEventListener("dragenter", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth++; $("#drop").hidden = false;
+});
+window.addEventListener("dragover", e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("dragleave", e => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) $("#drop").hidden = true;
+});
+window.addEventListener("drop", e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $("#drop").hidden = true;
+  if (isOpen("#profiles-dlg") || isOpen("#view-dlg")) return;
+  addFiles([...e.dataTransfer.files]);
+});
+
 // ----- wiring -----
 $("#profile").onchange = e => { state.pid = Number(e.target.value); remember("profile", state.pid); loadContent(); };
 document.querySelectorAll("#views button").forEach(b => b.onclick = () => { state.view = b.dataset.view; loadContent(); });
-$("#add").onclick = () => state.view === "clothes" ? openItem(null) : ($("#people-error").textContent = "", $("#people-dlg").showModal());
+$("#add").onclick = () => state.view === "clothes" ? (state.queue = [], openItem(null)) : ($("#people-error").textContent = "", $("#people-dlg").showModal());
+$("#pick input:not([capture])").multiple = true;
 
 (async () => {
   try {
     state.meta = await api("/meta");
     await loadProfiles();
+    await pollStatus();
     if (!state.profiles.length) $("#profiles-dlg").showModal();
   } catch (err) { $("#empty").hidden = false; $("#empty").textContent = "Cannot reach the server: " + err.message; }
 })();

@@ -5,7 +5,7 @@
                               Starlette API + static web UI
                               SQLite + photos in /data
                                    ▲
-                                   │ outgoing HTTP only (phase 2)
+                                   │ outgoing HTTP only
                          Desktop (RTX 3080 Ti): render worker
                            background removal, try-on renders
 ```
@@ -24,11 +24,20 @@
 
 ## Data model
 `profiles` → `items` (name, category, color, season, notes, photo, thumb, cutout) and `person_photos`.
+`jobs` is the work queue: kind (`cutout` today), item, status (`pending`, `running`, `done`, `failed`), error.
 Uploads are re-encoded: orientation fixed, longest side at most 2000 px, JPEG, plus a 480 px WebP thumbnail.
 
+## Worker protocol
+The worker (`tools/worker`) polls `POST /api/worker/claim?kinds=cutout`. The server marks the job running and returns
+the job with a photo URL; the worker downloads it, does the work, and sends the result to
+`/api/worker/jobs/{id}/complete` (or `/fail`). A job claimed more than 10 minutes ago is handed out again, so
+closing the worker or shutting the desktop down never loses work. `/api/status` reports queue size and whether a
+worker has polled in the last 30 seconds; the web UI shows it. Try-on renders will be another job kind.
+There is no worker authentication, same as the rest of the app.
+
 ## Roadmap
-1. **Done:** profiles, wardrobe database, photo upload from phone, web UI.
-2. Job queue and desktop worker: background removal for new items (`cutout`).
+1. **Done:** profiles, wardrobe database, photo upload (camera, file picker, drag and drop), web UI.
+2. **Done:** job queue and desktop worker, background removal for new items (`cutout`).
 3. Outfit builder: pick items, see a flat lay immediately.
 4. Try-on renders queued to the worker (FASHN VTON 1.5, see `tools/tryon-test`), cached per outfit.
 5. Layered outfits (jacket over shirt), shoes and accessories alongside the render, tag suggestions via Ollama.

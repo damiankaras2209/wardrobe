@@ -2,8 +2,9 @@
 
 Self-hosted web app to catalogue the clothes you own and visualize outfits.
 
-**Status:** phase 1 works: profiles (one wardrobe per person), a clothing database, photo upload from
-your phone, and a web interface. Outfit building and try-on rendering are next, see
+**Status:** working: profiles (one wardrobe per person), a clothing database, photo upload (camera, file
+picker or drag and drop onto the page), and a web interface. A Windows worker on a GPU desktop removes the
+background from new photos. Outfit building and try-on rendering are next, see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
@@ -28,12 +29,17 @@ This rebuilds from the latest commit on `WARDROBE_REF`. Changes to
 Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/data` (database and photos).
 `docker compose down` keeps it; `docker compose down -v` deletes it.
 
+## Desktop worker (optional)
+
+Background removal runs on your GPU desktop, not on the server. See [tools/worker](tools/worker/README.md).
+Without it everything else works; new photos just wait in the queue and show "waiting for the desktop worker".
+
 ## Development
 
     pip install -r requirements.txt pytest
     python -m pytest
     WARDROBE_DATA=./data uvicorn app.main:app --reload
 
-`tools/tryon-test` is a separate Windows kit for checking try-on quality on a GPU.
+`tools/worker` is the Windows worker. `tools/tryon-test` is a separate Windows kit for checking try-on quality on a GPU.
 
 There is no login: use it only on a trusted network.
