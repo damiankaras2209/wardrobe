@@ -37,8 +37,9 @@ closing the worker or shutting the desktop down never loses work. `/api/status` 
 worker has polled in the last 30 seconds; the web UI shows it.
 
 Try-on renders are a second job kind (`render`) stored in the `renders` table, which doubles as their queue.
-The server decides what to render: a dress, or a top (a jacket if there is no top) followed by bottoms. Shoes,
-accessories and anything else are listed as "not shown" in the UI. The claim response carries the person photo, the
+The server decides what to render: a dress, or a top (a jacket if there is no top) followed by bottoms. Shoes and
+accessories are never sent to the model (it only has tops, bottoms and one-pieces); the UI shows them beside the render.
+A render can be requested with `masked`, which turns off FASHN's `segmentation_free` mode for stubborn original clothes. The claim response carries the person photo, the
 garments in order, and the URLs to report back to, so the worker needs no knowledge of the data model. The worker
 dresses the person one garment at a time, feeding each result into the next step. A render remembers which items and
 photo it was made from; when the outfit changes the render is marked outdated and the UI falls back to the flat lay.

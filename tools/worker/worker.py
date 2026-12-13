@@ -86,7 +86,7 @@ def flatten(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def fake_tryon(person: Image.Image, garment: Image.Image, category: str, photo_type: str) -> Image.Image:
+def fake_tryon(person: Image.Image, garment: Image.Image, category: str, photo_type: str, masked: bool = False) -> Image.Image:
     """Pastes the garment onto the body area. No AI: only for testing the pipeline without a GPU."""
     person = person.copy()
     person.thumbnail((576, 864))
@@ -113,9 +113,11 @@ def make_tryon(weights: str, steps: int):
 
     pipe = TryOnPipeline(weights_dir=weights)
 
-    def run(person, garment, category, photo_type):
-        return pipe(person_image=person, garment_image=garment, category=category,
-                    garment_photo_type=photo_type, num_timesteps=steps).images[0]
+    def run(person, garment, category, photo_type, masked=False):
+        # masked=True turns segmentation_free off: the old garment is cut out of the person first. FASHN's advice when
+        # the original clothes are not removed properly.
+        return pipe(person_image=person, garment_image=garment, category=category, garment_photo_type=photo_type,
+                    num_timesteps=steps, segmentation_free=not masked).images[0]
     return run
 
 
@@ -182,7 +184,9 @@ def handle_render(client: Client, job: dict, engines: Engines) -> None:
     current = flatten(Image.open(io.BytesIO(client.download(job["person_url"]))))
     for step in job["steps"]:
         garment = flatten(Image.open(io.BytesIO(client.download(step["garment_url"]))))
-        current = engines.tryon(current, garment, step["category"], step["garment_photo_type"])
+        if step["category"] not in ("tops", "bottoms", "one-pieces"):  # the model has no other categories
+            raise ValueError(f"The try-on model cannot dress '{step['category']}'.")
+        current = engines.tryon(current, garment, step["category"], step["garment_photo_type"], masked=bool(job.get("masked")))
     client.complete(job, png_bytes(current))
 
 

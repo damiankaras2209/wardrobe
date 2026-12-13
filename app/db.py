@@ -106,6 +106,8 @@ MIGRATIONS = [
     CREATE INDEX jobs_status ON jobs(status, kind);
     CREATE INDEX jobs_item ON jobs(item_id, kind);
     """,
+    # FASHN: "if original garments are not removed properly, turn segmentation_free off" (we call it masked).
+    "ALTER TABLE renders ADD COLUMN masked INTEGER NOT NULL DEFAULT 0;",
 ]
 
 

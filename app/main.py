@@ -325,7 +325,7 @@ def render_job(conn, r):
         })
     person = conn.execute("SELECT * FROM person_photos WHERE id = ?", (r["person_photo_id"],)).fetchone()
     return {
-        "id": r["id"], "kind": "render", "steps": out_steps,
+        "id": r["id"], "kind": "render", "steps": out_steps, "masked": bool(r["masked"]),
         "person_url": url(person["profile_id"], "people", person["photo"]),
         "complete_url": f"/api/worker/renders/{r['id']}/complete",
         "fail_url": f"/api/worker/renders/{r['id']}/fail",
@@ -473,13 +473,18 @@ def plan_render(items: list[dict]) -> tuple[list[dict], list[dict]]:
     return steps, [i for i in items if i["id"] not in used]
 
 
-def render_signature(person_photo_id: int, steps: list[dict]) -> str:
-    return f"{person_photo_id}|" + ",".join(f"{s['category']}:{s['item_id']}" for s in steps)
+# FASHN VTON only knows tops, bottoms and one-pieces. Shoes and accessories are never sent to it:
+# the UI shows them beside the render instead.
+ALONGSIDE = ("shoes", "accessory")
+
+
+def render_signature(person_photo_id: int, steps: list[dict], masked: bool = False) -> str:
+    return f"{person_photo_id}|{'masked' if masked else 'free'}|" + ",".join(f"{s['category']}:{s['item_id']}" for s in steps)
 
 
 def render_out(r, pid: int, current_signature: str) -> dict:
     return {
-        "id": r["id"], "person_photo_id": r["person_photo_id"], "status": r["status"], "error": r["error"],
+        "id": r["id"], "person_photo_id": r["person_photo_id"], "status": r["status"], "error": r["error"], "masked": bool(r["masked"]),
         "result_url": url(pid, "renders", r["result"]), "thumb_url": url(pid, "renders", r["thumb"]),
         "stale": r["signature"] != current_signature, "created_at": r["created_at"],
     }
@@ -511,7 +516,7 @@ def load_outfits(conn, pid: int, oid: int | None = None) -> list[dict]:
         result.append({
             "id": o["id"], "profile_id": pid, "name": o["name"], "created_at": o["created_at"], "items": its,
             "render_plan": {"can_render": bool(steps), "skipped": [i["name"] for i in skipped]},
-            "render": render_out(r, pid, render_signature(r["person_photo_id"], steps)) if r else None,
+            "render": render_out(r, pid, render_signature(r["person_photo_id"], steps, bool(r["masked"]))) if r else None,
         })
     return result
 
@@ -621,15 +626,16 @@ async def create_render(request):
         steps, skipped = plan_render(load_outfits(conn, pid, oid)[0]["items"])
         if not steps:
             raise HTTPException(400, "Nothing in this outfit can be rendered. It needs a top, bottoms or a dress.")
-        sig = render_signature(person_id, steps)
+        masked = bool(body.get("masked"))
+        sig = render_signature(person_id, steps, masked)
         last = conn.execute("SELECT * FROM renders WHERE outfit_id = ? AND person_photo_id = ? ORDER BY id DESC LIMIT 1",
                             (oid, person_id)).fetchone()
         if last and last["signature"] == sig and (last["status"] in ("pending", "running") or (last["status"] == "done" and not body.get("force"))):
             return JSONResponse(render_out(last, pid, sig))
         old = render_files(conn, "r.outfit_id = ? AND r.person_photo_id = ?", (oid, person_id))
         conn.execute("DELETE FROM renders WHERE outfit_id = ? AND person_photo_id = ?", (oid, person_id))
-        cur = conn.execute("INSERT INTO renders(outfit_id, person_photo_id, steps, signature) VALUES (?,?,?,?)",
-                           (oid, person_id, json.dumps(steps), sig))
+        cur = conn.execute("INSERT INTO renders(outfit_id, person_photo_id, steps, signature, masked) VALUES (?,?,?,?,?)",
+                           (oid, person_id, json.dumps(steps), sig, int(masked)))
         conn.commit()
         created = conn.execute("SELECT * FROM renders WHERE id = ?", (cur.lastrowid,)).fetchone()
     finally:

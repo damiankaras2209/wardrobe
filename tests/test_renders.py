@@ -140,3 +140,35 @@ def test_worn_photos_use_original_and_skip_cutout(base):
     assert call(base, "POST", f"/api/pid", {})[0] in (404, 405)
     bad = call(base, "POST", f"/api/profiles/{pid}/items", fields={"name": "x", "category": "top", "shot": "flying"}, photo=png())
     assert bad[0] == 400
+
+
+def test_masked_mode_is_a_separate_render_and_reaches_the_worker(base):
+    drain(base)
+    pid, ids, person = make_world(base, "R masked")
+    drain(base)
+    o = outfit(base, pid, ids, "Tee", "Jeans")
+    path = f"/api/outfits/{o['id']}/renders"
+    plain = call(base, "POST", path, {"person_photo_id": person["id"]})[1]
+    assert plain["masked"] is False
+    masked = call(base, "POST", path, {"person_photo_id": person["id"], "masked": True})[1]
+    assert masked["id"] != plain["id"] and masked["masked"] is True  # not mistaken for the cached plain render
+    assert call(base, "POST", path, {"person_photo_id": person["id"], "masked": True})[1]["id"] == masked["id"]
+    job = call(base, "POST", "/api/worker/claim?kinds=render")[1]
+    assert job["id"] == masked["id"] and job["masked"] is True
+    assert call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]["stale"] is False
+
+
+def test_shoes_and_accessories_never_reach_the_model(base):
+    drain(base)
+    pid = call(base, "POST", "/api/profiles", {"name": "R never"})[1]["id"]
+    ids = {}
+    for n, cat in [("Boots", "shoes"), ("Watch", "accessory"), ("Tee", "top")]:
+        ids[n] = call(base, "POST", f"/api/profiles/{pid}/items", fields={"name": n, "category": cat}, photo=png())[1]["id"]
+    person = call(base, "POST", f"/api/profiles/{pid}/people", fields={}, photo=png())[1]
+    drain(base)
+    o = outfit(base, pid, ids, "Boots", "Watch", "Tee")
+    call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"]})
+    job = call(base, "POST", "/api/worker/claim?kinds=render")[1]
+    assert [s["item_id"] for s in job["steps"]] == [ids["Tee"]]
+    only = outfit(base, pid, ids, "Boots", "Watch")
+    assert call(base, "POST", f"/api/outfits/{only['id']}/renders", {"person_photo_id": person["id"]})[0] == 400

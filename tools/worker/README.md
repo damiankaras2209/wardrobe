@@ -16,7 +16,11 @@ It removes the background from new clothing photos and, if you add the try-on mo
    `..\tryon-test\weights` folder and you can skip the weights download.
 
 How try-on works: for each outfit the worker dresses your photo one garment at a time, top first, then bottoms
-(or a dress alone). Shoes, accessories and jackets worn over a top are not shown in the render. A render takes about
+(or a dress alone). The FASHN model only knows tops, bottoms and one-pieces, so shoes and accessories are never sent to
+it: the app shows them beside the render instead. A jacket is used as the top only when the outfit has no other top.
+Set every item's category correctly, because the model dresses whatever it is given as that category.
+If your old clothes still show through, tick "Old clothes still visible? Render with masking" in the outfit and render again
+(this turns off FASHN's `segmentation_free` mode, as their documentation suggests). A render takes about
 20 to 40 seconds on an RTX 3080 Ti. For best results use items photographed on their own (the default) and a plain,
 full-body photo of yourself.
 

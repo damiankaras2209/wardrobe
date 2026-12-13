@@ -67,8 +67,10 @@ function render() {
   $("#grid").replaceChildren(...list.map(x => {
     if (view === "outfits") {
       const r = x.render, fresh = r && r.status === "done" && !r.stale && r.thumb_url;
-      const card = el("button", { className: "card", type: "button" },
-        fresh ? el("img", { src: r.thumb_url, alt: "Outfit on me", className: "on-me", loading: "lazy" }) : flatLay(x.items));
+      const beside = alongside(x.items).slice(0, 3);
+      const media = fresh ? el("div", { className: "media" }, el("img", { src: r.thumb_url, alt: "Outfit on me", className: "on-me", loading: "lazy" }),
+        ...(beside.length ? [pieces(beside, "mini")] : [])) : flatLay(x.items);
+      const card = el("button", { className: "card", type: "button" }, media);
       const busy = r && ["pending", "running"].includes(r.status) ? " · rendering…" : "";
       card.append(el("div", { className: "info" }, x.name || "Outfit", el("small", { textContent: x.items.map(i => i.name).join(", ") + busy })));
       card.onclick = () => openBuilder(x);
@@ -122,6 +124,12 @@ function planRender(items) {
   const used = new Set(chosen.map(([, i]) => i.id));
   return { steps: chosen, skipped: items.filter(i => !used.has(i.id)) };
 }
+// The try-on model cannot dress these, so they are shown next to the render instead.
+const ALONGSIDE = ["shoes", "accessory"];
+const alongside = items => items.filter(i => ALONGSIDE.includes(i.category));
+function pieces(items, className) {
+  return el("div", { className }, ...items.map(i => el("img", { src: i.cutout_url || i.thumb_url, alt: i.name, title: i.name })));
+}
 const sameIds = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 const renderBusy = r => !!r && ["pending", "running"].includes(r.status);
 
@@ -129,6 +137,7 @@ async function openBuilder(outfit) {
   const bd = state.build = {
     id: outfit ? outfit.id : null, ids: outfit ? outfit.items.map(i => i.id) : [], savedIds: outfit ? outfit.items.map(i => i.id) : [],
     cat: "all", render: outfit ? outfit.render : null, personId: null, showRender: false, timer: null,
+    masked: !!(outfit && outfit.render && outfit.render.masked),
   };
   $("#outfit-title").textContent = outfit ? "Edit outfit" : "New outfit";
   $("#outfit-name").value = outfit ? outfit.name : "";
@@ -150,8 +159,10 @@ function builderItems() {
 function renderBuilder() {
   const bd = state.build, chosen = builderItems(), r = bd.render;
   const hasShot = !!(r && r.result_url);
+  const beside = alongside(chosen);
+  const shot = hasShot ? el("img", { className: "shot", src: r.result_url, alt: "Outfit on me" }) : null;
   $("#outfit-preview").replaceChildren(bd.showRender && hasShot
-    ? el("img", { className: "shot", src: r.result_url, alt: "Outfit on me" }) : flatLay(chosen));
+    ? (beside.length ? el("div", { className: "look" }, shot, pieces(beside, "extras")) : shot) : flatLay(chosen));
   $("#outfit-mode").hidden = !hasShot;
   document.querySelectorAll("#outfit-mode button").forEach(b => b.classList.toggle("on", (b.dataset.mode === "me") === (bd.showRender && hasShot)));
   $("#outfit-cats").replaceChildren(...["all", ...state.meta.categories].map(c => {
@@ -193,7 +204,10 @@ function renderOnMe(chosen) {
   else if (r && r.status === "failed") text = "Render failed: " + r.error;
   else if (mine && r.status === "done" && r.stale) text = "The outfit changed since this render.";
   else text = "";
-  if (steps.length && skipped.length) text += (text ? " " : "") + `Not shown in the render: ${skipped.map(i => i.name).join(", ")}.`;
+  const besideNames = skipped.filter(i => ALONGSIDE.includes(i.category)), dropped = skipped.filter(i => !ALONGSIDE.includes(i.category));
+  if (steps.length && besideNames.length) text += (text ? " " : "") + "The model cannot dress shoes or accessories, so they appear beside the render.";
+  if (steps.length && dropped.length) text += (text ? " " : "") + `Not used in the render: ${dropped.map(i => i.name).join(", ")}.`;
+  $("#onme-masked").checked = bd.masked;
   $("#onme-status").textContent = text;
   $("#onme-status").hidden = !text;
 }
@@ -227,12 +241,14 @@ $("#onme-render").onclick = async () => {
   $("#outfit-error").textContent = "";
   try {
     if (!await saveBuild()) return;
-    const again = bd.render && bd.render.person_photo_id === bd.personId && bd.render.status === "done" && !bd.render.stale;
-    bd.render = await api(`/outfits/${bd.id}/renders`, jsonOpts("POST", { person_photo_id: bd.personId, force: again }));
+    const again = bd.render && bd.render.person_photo_id === bd.personId && bd.render.status === "done" && !bd.render.stale
+      && !!bd.render.masked === bd.masked;
+    bd.render = await api(`/outfits/${bd.id}/renders`, jsonOpts("POST", { person_photo_id: bd.personId, force: again, masked: bd.masked }));
     bd.showRender = false;
     watchRender(); renderBuilder(); pollStatus();
   } catch (e) { $("#outfit-error").textContent = e.message; }
 };
+$("#onme-masked").onchange = e => { state.build.masked = e.target.checked; renderBuilder(); };
 document.querySelectorAll("#outfit-mode button").forEach(b => b.onclick = () => { state.build.showRender = b.dataset.mode === "me"; renderBuilder(); });
 $("#outfit-dlg").addEventListener("close", () => { if (state.build) clearInterval(state.build.timer); });
 function surprise() {
@@ -288,8 +304,10 @@ function bindPick(root, onFiles) {
   });
 }
 const SHOT_LABELS = { flat: "The item on its own", worn: "Worn by a person" };
-function fillSelect(sel, values, current, names) {
-  sel.replaceChildren(...values.map(v => el("option", { value: v, textContent: names ? names[v] : label(v), selected: v === current })));
+function fillSelect(sel, values, current, names, placeholder) {
+  const opts = values.map(v => el("option", { value: v, textContent: names ? names[v] : label(v), selected: v === current }));
+  if (placeholder) opts.unshift(el("option", { value: "", textContent: placeholder, disabled: true, selected: !current }));
+  sel.replaceChildren(...opts);
 }
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
@@ -309,7 +327,8 @@ function openItem(item) {
   $("#item-error").textContent = "";
   $("#item-title").textContent = item ? "Edit clothing" : "Add clothing";
   f.reset();
-  fillSelect(f.category, state.meta.categories, item ? item.category : (state.cat !== "all" ? state.cat : "top"));
+  // No default category: a forgotten default sends shoes or a watch to the try-on model as a "top".
+  fillSelect(f.category, state.meta.categories, item ? item.category : (state.cat !== "all" ? state.cat : ""), null, item ? null : "Choose a category…");
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
   fillSelect(f.shot, state.meta.shots, item ? item.shot : "flat", SHOT_LABELS);
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }

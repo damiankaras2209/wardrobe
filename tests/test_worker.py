@@ -106,7 +106,7 @@ def test_render_step_order_and_failure_reporting(base):
     call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"]})
     seen = []
 
-    def spy(person_img, garment, category, photo_type):
+    def spy(person_img, garment, category, photo_type, masked=False):
         seen.append((category, photo_type, person_img.size, garment.mode))
         if len(seen) == 2:
             raise RuntimeError("CUDA out of memory")
@@ -117,3 +117,35 @@ def test_render_step_order_and_failure_reporting(base):
     assert all(s[1] == "flat-lay" and s[3] == "RGB" for s in seen)  # cutouts are flattened on white
     shown = call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]
     assert shown["status"] == "failed" and shown["error"] == "CUDA out of memory"
+
+
+def test_worker_passes_masking_and_refuses_unsupported_categories(base):
+    drain(base)
+    pid, o, person = outfit_world(base, "WR masked")
+    client = worker.Client(base)
+    while worker.run_once(client, ENG):
+        pass
+    call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"], "masked": True})
+    flags = []
+
+    def spy(person_img, garment, category, photo_type, masked=False):
+        flags.append(masked)
+        return person_img
+
+    worker.run_once(client, worker.Engines(remove=worker.threshold_remover, tryon=spy))
+    assert flags == [True, True]
+
+    boom = {"id": 1, "kind": "render", "person_url": "/x", "complete_url": "/x", "fail_url": "/x",
+            "steps": [{"category": "shoes", "garment_url": "/x", "garment_photo_type": "flat-lay"}]}
+
+    class Stub:
+        def download(self, url):
+            return photo()
+
+        def complete(self, job, data):
+            raise AssertionError("an unsupported category must not produce a result")
+
+    import pytest
+    with pytest.raises(ValueError, match="cannot dress 'shoes'"):
+        worker.handle_render(Stub(), boom, worker.Engines(tryon=spy))
+    assert flags == [True, True]  # the model was never called for the shoes

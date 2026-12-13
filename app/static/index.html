@@ -47,7 +47,7 @@
     <button type="button" id="cut-retry" class="ghost" hidden>Remove background again</button>
     <div id="fields">
       <label>Name<input name="name" required maxlength="120" placeholder="e.g. Blue Oxford shirt"></label>
-      <label>Category<select name="category"></select></label>
+      <label>Category<select name="category" required></select></label>
       <label>Color<input name="color" maxlength="40"></label>
       <label>Season<select name="season"></select></label>
       <label>Photo shows<select name="shot"></select></label>
@@ -76,6 +76,7 @@
   <section id="onme">
     <div id="onme-photos" class="row"></div>
     <button type="button" id="onme-render">Render on me</button>
+    <label class="check"><input type="checkbox" id="onme-masked"> Old clothes still visible? Render with masking</label>
     <p class="hint" id="onme-status"></p>
   </section>
   <div class="row">
