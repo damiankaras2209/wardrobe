@@ -31,7 +31,16 @@
   <button data-view="people">Photos of me</button>
 </nav>
 </header>
-<div id="status" role="status" hidden></div>
+<div id="worker-bar">
+  <span id="status" role="status">Connecting to worker…</span>
+  <button id="review-open" hidden></button>
+</div>
+<dialog id="review">
+  <div class="bar"><h2>Review photos</h2><button class="ghost" id="review-close">Close</button></div>
+  <p id="review-worker"></p>
+  <div id="transfer" role="status"></div>
+  <div id="batches"></div>
+</dialog>
 <section id="studio" hidden>
   <section class="panel outfit">
     <div class="bar"><h2>Look</h2><button class="plain" id="reset">Clear</button></div>
@@ -82,7 +91,7 @@
         <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
         <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
       </div>
-      <p class="hint">Or drag and drop photos onto this page.</p>
+      <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
     </div>
     <p id="queue-note" class="hint" hidden></p>
     <div id="imgs">
@@ -155,7 +164,7 @@
     <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
     <label class="btn">🖼 Choose file<input type="file" accept="image/*" multiple hidden></label>
   </div>
-  <p class="hint">Or drag and drop photos onto this page.</p>
+  <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
   <p class="error" id="people-error" role="alert"></p>
   <div class="row end"><button type="button" id="people-cancel" class="ghost">Close</button></div>
 </dialog>
@@ -174,5 +183,6 @@
 <dialog id="view-dlg"><img id="big" alt=""><div class="row end"><button type="button" id="view-close" class="ghost">Close</button></div></dialog>
 <script src="app.js"></script>
 <script src="studio.js"></script>
+<script src="imports.js"></script>
 </body>
 </html>

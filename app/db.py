@@ -115,6 +115,17 @@ MIGRATIONS = [
         SELECT 'cutout', id FROM items WHERE shot = 'worn' AND cutout IS NULL
         AND NOT EXISTS (SELECT 1 FROM jobs WHERE item_id = items.id AND kind = 'cutout');
     """,
+    """
+    CREATE TABLE imports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        photo TEXT NOT NULL, thumb TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', claimed_at REAL,
+        error TEXT NOT NULL DEFAULT '', parts TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX imports_profile ON imports(profile_id);
+    CREATE INDEX imports_status ON imports(status);
+    """,
 ]
 
 

@@ -2,6 +2,7 @@
 import json
 import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,7 +21,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 STATIC = Path(__file__).parent / "static"
 STALE_SECONDS = 600  # a job claimed this long ago is assumed abandoned and handed out again
 ONLINE_SECONDS = 30  # worker counts as online if it asked for work this recently
-KINDS = {"cutout", "render"}
+KINDS = {"cutout", "render", "analyze"}
 WORKER_SEEN = {"t": 0.0, "selection": 0.0, "render": 0.0}
 ITEM_SELECT = """SELECT items.*,
   (SELECT status FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_status,
@@ -326,25 +327,228 @@ async def reprocess_item(request):
 
 # ---------- worker API (used by tools/worker on the desktop) ----------
 
-async def status(request):
+# Photo imports are temporary. Only a reviewed batch creates wardrobe items.
+def import_out(row):
+    pid = row["profile_id"]
+    parts = json.loads(row["parts"])
+    for part in parts:
+        part["cutout_url"] = url(pid, "imports", part.pop("file"))
+    return {"id": row["id"], "status": row["status"], "error": row["error"],
+            "photo_url": url(pid, "imports", row["photo"]), "parts": parts}
+
+
+def remove_import_files(row):
+    remove_files(row["profile_id"], "imports", row["photo"], row["thumb"],
+                 *(part["file"] for part in json.loads(row["parts"])))
+
+
+async def imports(request):
+    pid = request.path_params["pid"]
     conn = db.connect()
     try:
-        counts = {}
-        for table in ("jobs", "renders"):
-            for r in conn.execute(f"SELECT status, COUNT(*) AS n FROM {table} GROUP BY status"):
-                counts[r["status"]] = counts.get(r["status"], 0) + r["n"]
-        selection = conn.execute(
-            "SELECT count(*) FROM jobs j JOIN items i ON i.id = j.item_id "
-            "WHERE j.status = 'pending' AND (i.shot = 'worn' OR i.focus IS NOT NULL)"
-        ).fetchone()[0]
-        renders = conn.execute("SELECT count(*) FROM renders WHERE status = 'pending'").fetchone()[0]
+        require_profile(conn, pid)
+        if request.method == "GET":
+            rows = conn.execute("SELECT * FROM imports WHERE profile_id = ? ORDER BY id", (pid,))
+            return JSONResponse([import_out(row) for row in rows])
+        async with request.form() as form:
+            data = await read_photo(form)
+        try:
+            photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(pid) / "imports")
+        except ValueError as exc:
+            return err(str(exc))
+        try:
+            require_profile(conn, pid)
+            cur = conn.execute("INSERT INTO imports(profile_id,photo,thumb) VALUES (?,?,?)", (pid, photo, thumb))
+            conn.commit()
+        except Exception:
+            remove_files(pid, "imports", photo, thumb)
+            raise
+        return JSONResponse(import_out(conn.execute("SELECT * FROM imports WHERE id=?", (cur.lastrowid,)).fetchone()), 201)
     finally:
         conn.close()
+
+
+def claim_import(conn, stale):
+    row = conn.execute("SELECT * FROM imports WHERE status='pending' OR (status='running' AND claimed_at < ?) "
+                       "ORDER BY id LIMIT 1", (stale,)).fetchone()
+    if not row:
+        return None
+    lease = time.time()
+    conn.execute("UPDATE imports SET status='running', claimed_at=? WHERE id=?", (lease, row["id"]))
+    path = f"/api/worker/imports/{row['id']}"
+    return {"kind": "analyze", "id": row["id"], "photo_url": url(row["profile_id"], "imports", row["photo"]),
+            "complete_url": f"{path}/complete?lease={lease}", "fail_url": f"{path}/fail?lease={lease}"}
+
+
+async def import_result(request):
+    if request.path_params["action"] not in ("complete", "fail"):
+        return err("Unknown action.", 404)
+    conn = db.connect()
+    created = []
+    iid = request.path_params["iid"]
+    try:
+        row = conn.execute("SELECT * FROM imports WHERE id=?", (iid,)).fetchone()
+        if not row or not current_claim(request, row):
+            return err("Photo canceled or reassigned.", 409)
+        pid = row["profile_id"]
+        parts = []
+        message = ""
+        if request.path_params["action"] == "fail":
+            message = clean((await read_json(request)).get("error"), 300) or "Analysis failed."
+        else:
+            async with request.form(max_files=13) as form:
+                manifest = json.loads(await read_upload(form, "manifest"))
+                if not isinstance(manifest, list) or not 1 <= len(manifest) <= 12:
+                    return err("Expected 1 to 12 items.")
+                total = 0
+                for index, raw in enumerate(manifest):
+                    if not isinstance(raw, dict):
+                        return err("Invalid garment.")
+                    part = validated_fields(raw)
+                    part["focus"] = json.loads(part["focus"]) if part["focus"] else [0, 0, 1, 1]
+                    data = await read_upload(form, f"part{index}")
+                    total += len(data)
+                    if total > 48 * 1024 * 1024:
+                        return err("Cutouts too large.", 413)
+                    name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(pid) / "imports")
+                    created.append(name)
+                    parts.append(dict(part, file=name))
+        changed = conn.execute("UPDATE imports SET status=?, error=?, parts=? WHERE id=? AND status='running' AND claimed_at=?",
+                               ("failed" if message else "ready", message, json.dumps(parts), iid, row["claimed_at"]))
+        if not changed.rowcount:
+            return err("Photo canceled or reassigned.", 409)
+        conn.commit()
+        created.clear()
+        return JSONResponse({"ok": True})
+    except ValueError as exc:
+        return err(str(exc))
+    finally:
+        conn.close()
+        if created:
+            remove_files(pid, "imports", *created)
+
+
+def review_import(pid, iid, action, selected):
+    conn = db.connect()
+    created = []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM imports WHERE profile_id=? AND id=?", (pid, iid)).fetchone()
+        if not row:
+            return err("This import no longer exists.", 404)
+        if action == "retry":
+            if row["status"] != "failed":
+                return err("Only failed imports can be retried.", 409)
+            conn.execute("UPDATE imports SET status='pending', error='', claimed_at=NULL WHERE id=?", (iid,))
+            conn.commit()
+            return JSONResponse({"ok": True})
+        ids = []
+        if action == "approve":
+            parts = json.loads(row["parts"])
+            if row["status"] != "ready" or not isinstance(selected, list) or not 1 <= len(selected) <= len(parts):
+                return err("Select at least one ready item.")
+            used = set()
+            source = db.files_dir() / str(pid) / "imports"
+            target = source.parent / "items"
+            target.mkdir(exist_ok=True)
+            for raw in selected:
+                index = raw.get("index") if isinstance(raw, dict) else None
+                if type(index) is not int or index in used or not 0 <= index < len(parts):
+                    return err("Invalid or repeated item.")
+                used.add(index)
+                part = parts[index]
+                fields = validated_fields({**raw, "focus": part["focus"], "shot": part["shot"]})
+                stem = uuid.uuid4().hex
+                names = [stem + ".jpg", stem + "_t.webp", stem + "_cut.png"]
+                # Each item must remain editable after deleting another from the same photo.
+                for old, new in zip([row["photo"], row["thumb"], part["file"]], names):
+                    created.append(new)
+                    shutil.copyfile(source / old, target / new)
+                cur = conn.execute(
+                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,photo,thumb,cutout) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
+                    fields["season"], fields["notes"], fields["shot"], fields["focus"], *names))
+                ids.append(cur.lastrowid)
+        elif action != "discard":
+            return err("Unknown action.", 404)
+        conn.execute("DELETE FROM imports WHERE id=?", (iid,))
+        conn.commit()
+        created.clear()
+        remove_import_files(row)
+        return JSONResponse({"ids": ids})
+    finally:
+        conn.close()
+        if created:
+            remove_files(pid, "items", *created)
+
+
+async def review(request):
+    p = request.path_params
+    selected = (await read_json(request)).get("items") if p["action"] == "approve" else None
+    return await run_in_threadpool(review_import, p["pid"], p["iid"], p["action"], selected)
+
+
+# Live estimates use recent successful timings per task type and current queue depth.
+DURATIONS = {"analyze": 12., "cutout": 5., "render": 40.}
+MEASURED = set()
+
+
+def seen(kinds):
     now = time.time()
+    WORKER_SEEN["t"] = now
+    for kind in kinds:
+        WORKER_SEEN[kind] = now
+
+
+async def heartbeat(request):
+    body = await read_json(request)
+    kinds = body.get("kinds")
+    if not isinstance(kinds, list) or not kinds or not all(isinstance(k, str) and k in KINDS for k in kinds):
+        return err("Invalid worker capabilities.")
+    seen(kinds)
+    if "cutout" in kinds:
+        WORKER_SEEN["selection"] = time.time()
+    kind, seconds = body.get("kind"), body.get("elapsed")
+    if kind in kinds and type(seconds) in (float, int) and 0 < seconds <= STALE_SECONDS:
+        DURATIONS[kind] = seconds if kind not in MEASURED else .7 * DURATIONS[kind] + .3 * seconds
+        MEASURED.add(kind)
+    return JSONResponse({"ok": True})
+
+
+async def status(request):
+    now = time.time()
+    pending = running = 0
+    eta = 0.
+    blocked = False
+    active = []
+    conn = db.connect()
+    try:
+        for table, kind in (("imports", "analyze"), ("jobs", "cutout"), ("renders", "render")):
+            rows = conn.execute(f"SELECT status, claimed_at FROM {table} WHERE status IN ('pending','running')")
+            for row in rows:
+                if now - WORKER_SEEN.get(kind, 0) >= ONLINE_SECONDS:
+                    blocked = True
+                if row["status"] == "pending":
+                    pending += 1
+                    eta += DURATIONS[kind]
+                else:
+                    running += 1
+                    active.append(kind)
+                    eta += max(1, DURATIONS[kind] - (now - row["claimed_at"]))
+        selection = conn.execute(
+            "SELECT count(*) FROM jobs j JOIN items i ON i.id = j.item_id "
+            "WHERE j.status='pending' AND (i.shot='worn' OR i.focus IS NOT NULL)"
+        ).fetchone()[0]
+        renders = conn.execute("SELECT count(*) FROM renders WHERE status='pending'").fetchone()[0]
+    finally:
+        conn.close()
+    need_selection = bool(selection and now - WORKER_SEEN["selection"] >= ONLINE_SECONDS)
     return JSONResponse({"worker_online": now - WORKER_SEEN["t"] < ONLINE_SECONDS,
-                         "needs_selection_worker": bool(selection and now - WORKER_SEEN["selection"] >= ONLINE_SECONDS),
+                         "analysis_online": now - WORKER_SEEN.get("analyze", 0) < ONLINE_SECONDS,
+                         "needs_selection_worker": need_selection,
                          "needs_render_worker": bool(renders and now - WORKER_SEEN["render"] >= ONLINE_SECONDS),
-                         "pending": counts.get("pending", 0), "running": counts.get("running", 0)})
+                         "eta_seconds": None if blocked or need_selection else round(eta),
+                         "active": active, "pending": pending, "running": running})
 
 
 def fail_render_row(conn, rid: int, message: str) -> None:
@@ -382,7 +586,7 @@ async def claim_job(request):
     if not kinds:
         return err("No supported job kinds requested.")
     selection = request.query_params.get("selection") == "1"
-    WORKER_SEEN["t"] = time.time()
+    seen(kinds)
     if selection and "cutout" in kinds:
         WORKER_SEEN["selection"] = time.time()
     if "render" in kinds:
@@ -391,6 +595,11 @@ async def claim_job(request):
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")  # two workers must never get the same job
+        if "analyze" in kinds:
+            payload = claim_import(conn, stale)
+            if payload:
+                conn.commit()
+                return JSONResponse(payload)
         if "cutout" in kinds:  # quick jobs first
             job = conn.execute(
                 "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
@@ -785,6 +994,10 @@ app = Starlette(
     exception_handlers={HTTPException: api_error},
     routes=[
         Route("/api/health", health),
+        Route("/api/profiles/{pid:int}/imports", imports, methods=["GET", "POST"]),
+        Route("/api/profiles/{pid:int}/imports/{iid:int}/{action:str}", review, methods=["POST"]),
+        Route("/api/worker/imports/{iid:int}/{action:str}", import_result, methods=["POST"]),
+        Route("/api/worker/heartbeat", heartbeat, methods=["POST"]),
         Route("/api/meta", meta),
         Route("/api/profiles", list_profiles, methods=["GET"]),
         Route("/api/profiles", create_profile, methods=["POST"]),

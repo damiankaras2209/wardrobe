@@ -1,0 +1,179 @@
+// Server-side drafts survive closing the dialog, refreshing, or stopping the worker.
+const review = $("#review"), batches = $("#batches"), inbox = $("#review-open");
+let importProfile, revision = 0, manualImport = null, uploads = 0;
+const importPath = (pid, id) => `/profiles/${pid}/imports${id ? "/" + id : ""}`;
+
+function workerStatus(s) {
+  const box = $("#status");
+  box.className = s?.worker_online ? "connected" : "";
+  let text = "Server unavailable · Worker status unknown";
+  if (s) {
+    const eta = s.eta_seconds;
+    const estimate = !s.pending && !s.running ? "Idle" : eta == null ? "ETA unavailable"
+      : eta >= 60 ? `~${Math.ceil(eta / 60)} min` : `~${Math.max(1, eta)} s`;
+    const types = { analyze: "Analyzing", cutout: "Cutting out", render: "Rendering" };
+    const work = [...new Set(s.active.map(kind => types[kind]))].join(", ");
+    text = [s.worker_online ? "Worker online" : "Worker offline", work, `${s.running} active`,
+      `${s.pending} queued`, estimate].filter(Boolean).join(" · ");
+    if (s.needs_render_worker) text += " · Try-on worker needed";
+    if (s.needs_selection_worker) text += " · Updated worker needed";
+  }
+  if (box.textContent !== text) box.textContent = text;
+  $("#review-worker").textContent = text + (!s ? "" : s.analysis_online ? ""
+    : s.worker_online ? " — Update the desktop worker for automatic analysis." : " — Start run.bat to analyze photos.");
+}
+
+function showImportError(error) {
+  $("#transfer").textContent = error.message;
+}
+function openReview() {
+  $("#review-worker").textContent ||= $("#status").textContent;
+  if (!review.open) review.showModal();
+}
+inbox.onclick = () => { openReview(); refreshImports().catch(showImportError); };
+$("#review-close").onclick = () => review.close();
+
+async function analyzeFiles(files) {
+  const pid = state.pid;
+  if (isOpen("#item-dlg")) $("#item-dlg").close();
+  openReview();
+  uploads++;
+  const errors = [];
+  for (const [i, file] of files.entries()) {
+    if (state.pid === pid) $("#transfer").textContent = `Uploading ${i+1} of ${files.length}…`;
+    const data = new FormData();
+    data.append("photo", file);
+    try {
+      await api(importPath(pid), { method: "POST", body: data });
+      await refreshImports();
+    } catch (err) { errors.push(file.name + " · " + err.message); }
+  }
+  uploads--;
+  if (state.pid === pid) $("#transfer").textContent = errors.join(" • ");
+  pollStatus();
+}
+
+async function refreshImports() {
+  const pid = state.pid;
+  if (pid !== importProfile) {
+    importProfile = pid;
+    inbox.hidden = true;
+    batches.replaceChildren();
+    $("#transfer").textContent = "";
+  }
+  if (pid == null) return;
+  const stamp = ++revision;
+  const rows = await api(importPath(pid));
+  if (state.pid !== pid || revision !== stamp) return;
+  // Patch only changed batches. Never replace a form while someone is editing it.
+  for (const node of [...batches.children]) {
+    if (!rows.some(row => row.id === Number(node.dataset.id))) node.remove();
+  }
+  for (const row of rows) {
+    const old = batches.querySelector(`[data-id="${row.id}"]`);
+    if (old?.dataset.status === row.status) continue;
+    const node = batchCard(row, pid);
+    if (old) old.replaceWith(node);
+    else batches.append(node);
+  }
+  inbox.hidden = !rows.length;
+  inbox.textContent = `Review photos (${rows.length})`;
+}
+
+function garmentForm(part, index) {
+  const form = el("form", { className: "proposal" });
+  form.onsubmit = e => e.preventDefault();
+  const use = el("input", { type: "checkbox", checked: true, name: "use" });
+  form.append(el("label", { className: "include" }, use, "Include item " + (index + 1)),
+    el("img", { src: part.cutout_url, alt: part.name }));
+  for (const key of ["name", "category", "color", "season", "notes"]) {
+    const choices = key === "category" ? state.meta.categories : key === "season" ? state.meta.seasons : null;
+    const input = choices ? el("select", { name: key }) :
+      el("input", { name: key, value: part[key], required: key === "name",
+        maxLength: { name: 120, color: 40, notes: 1000 }[key] });
+    if (choices) fillSelect(input, choices, part[key]);
+    form.append(el("label", {}, label(key), input));
+  }
+  use.onchange = () => form.classList.toggle("skipped", !use.checked);
+  return form;
+}
+
+function batchCard(row, pid) {
+  const path = importPath(pid, row.id);
+  const card = el("section", { className: "batch" });
+  card.dataset.id = row.id;
+  card.dataset.status = row.status;
+  const ready = row.status === "ready";
+  const title = { pending: "Waiting for analysis", running: "Finding clothing…", failed: "Analysis failed",
+    ready: `${row.parts.length} ${row.parts.length === 1 ? "item" : "items"} detected` }[row.status];
+  card.append(el("div", { className: "batch-title" }, el("img", { src: row.photo_url, alt: "Source photo" }),
+    el("div", {}, el("strong", {}, title), el("div", {}, row.error || (ready ?
+      "Check the cutouts and suggested details. Uncheck anything you don’t want." :
+      "You can close this window and return later.")))));
+  const forms = row.parts.map(garmentForm);
+  if (ready) card.append(el("div", { className: "proposals" }, ...forms));
+  const error = el("div", { className: "error", role: "alert" });
+  const actions = el("div", { className: "batch-actions" });
+  function action(title, style, run) {
+    const button = el("button", { className: style, textContent: title });
+    button.onclick = async () => {
+      error.textContent = "";
+      for (const b of actions.children) b.disabled = true;
+      try { await run(); }
+      catch (err) { error.textContent = err.message; }
+      finally { for (const b of actions.children) b.disabled = false; }
+    };
+    actions.append(button);
+  }
+  async function finish() {
+    await refreshImports();
+    if (!batches.children.length && !uploads) review.close();
+    pollStatus();
+  }
+  action("Discard", "plain", async () => {
+    await api(path + "/discard", { method: "POST" });
+    await finish();
+  });
+  action("Select manually", "ghost manual", async () => {
+    const response = await fetch(row.photo_url);
+    if (!response.ok) throw new Error("Cannot load original photo.");
+    const blob = await response.blob();
+    if (state.pid !== pid || !review.open) return;
+    review.close();
+    openItem(null);
+    manualImport = path;
+    setFile(new File([blob], "photo.jpg", { type: "image/jpeg" }));
+  });
+  if (row.status === "failed") action("Retry", "", async () => {
+    await api(path + "/retry", { method: "POST" });
+    await refreshImports();
+  });
+  if (ready) action("Save selected", "approve", async () => {
+    const items = [];
+    for (const [index, form] of forms.entries()) {
+      if (!form.elements.use.checked) continue;
+      if (!form.reportValidity()) return;
+      items.push({ index, ...Object.fromEntries(new FormData(form)) });
+    }
+    if (!items.length) throw new Error("Select at least one item.");
+    await api(path + "/approve", jsonOpts("POST", { items }));
+    if (pid === state.pid) {
+      state.cat = draft.filter = "all";
+      draft.section = Object.keys(sections).find(key => sections[key].includes(items[0].category)) || "Garments";
+      await loadContent();
+    }
+    await finish();
+  });
+  card.append(error, actions);
+  return card;
+}
+
+async function finishManual() {
+  if (!manualImport) return;
+  const path = manualImport;
+  manualImport = null;
+  try {
+    await api(path + "/discard", { method: "POST" });
+    await refreshImports();
+  } catch (err) { showImportError(err); }
+}

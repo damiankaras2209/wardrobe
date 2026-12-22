@@ -40,6 +40,7 @@ async function loadProfiles() {
 let requestId = 0;
 async function loadContent(freshItems) {
   const request = ++requestId;
+  if (state.pid !== importProfile) refreshImports().catch(showImportError);
   const { pid, view } = state;
   if (pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
   const base = `/profiles/${pid}/`;
@@ -302,14 +303,9 @@ async function pollStatus() {
   try {
     const s = await api("/status");
     const waiting = s.pending + s.running;
-    const box = $("#status");
-    box.hidden = waiting === 0;
     state.workerOnline = s.worker_online;
-    box.textContent = !waiting ? "" : !s.worker_online && !s.running
-      ? `${waiting} tasks waiting. Start run.bat on the desktop worker.`
-      : s.needs_selection_worker && !s.running ? "Selected or worn items are waiting. Start the updated desktop worker."
-      : s.needs_render_worker && !s.running ? "Renders are waiting for a worker with try-on enabled."
-      : `Desktop worker · ${s.running} processing · ${s.pending} queued`;
+    workerStatus(s);
+    refreshImports().catch(showImportError);
     const active = i => ["pending", "running"].includes(i.cutout_status);
     const editing = isOpen("#item-dlg") && state.editing;
     const changed = state.busy !== null && waiting !== state.busy;
@@ -332,9 +328,9 @@ async function pollStatus() {
       if (!same || (changed && ["studio", "outfits"].includes(state.view))) await loadContent(fresh);
     }
     state.busy = waiting;
-  } catch (e) { /* server restarting: try again next time */ }
+  } catch (e) { workerStatus(null); }
 }
-setInterval(pollStatus, 5000);
+setInterval(pollStatus, 2500);
 
 // ----- clothing dialog -----
 function bindPick(root, onFiles) {
@@ -473,8 +469,7 @@ function addFiles(files) {
     $("#queue-note").textContent = `${state.queue.length} more photo${state.queue.length === 1 ? "" : "s"} waiting after this one.`;
     return;
   }
-  state.queue.push(...files);
-  nextQueued();
+  analyzeFiles(files);
 }
 bindPick($("#pick"), addFiles);
 $("#item-cancel").onclick = () => { state.queue = []; $("#item-dlg").close(); };
@@ -482,6 +477,7 @@ $("#item-dlg").addEventListener("close", () => {
   state.queue = [];
   if (previewURL) URL.revokeObjectURL(previewURL);
   previewURL = dragStart = state.editing = state.file = null;
+  manualImport = null;
   pollStatus();
 });
 $("#item-form").onsubmit = async e => {
@@ -497,6 +493,7 @@ $("#item-form").onsubmit = async e => {
       Object.entries(data).forEach(([k, v]) => fd.append(k, k === "focus" ? JSON.stringify(v) : v));
       fd.append("photo", state.file);
       await api(`/profiles/${state.pid}/items`, { method: "POST", body: fd });
+      await finishManual();
       if (state.view === "studio") {
         draft.section = Object.keys(sections).find(key => sections[key].includes(data.category)) || "Garments";
         draft.filter = "all";

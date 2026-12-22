@@ -77,6 +77,7 @@ def test_add_select_and_refresh(base):
         page.click("#upload")
         page.set_input_files("#pick input:not([capture])", {
             "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
+        page.click("#review .manual")
         page.select_option("#item-form [name=shot]", "worn")
         page.select_option("#item-form [name=category]", "shoes")
         page.locator("#preview").scroll_into_view_if_needed()
@@ -103,5 +104,47 @@ def test_add_select_and_refresh(base):
         assert page.input_value("#item-form [name=name]") == "In progress"
         page.click("#item-cancel")
         page.wait_for_selector('#grid img[src$="_cut.png"]')
+        browser.close()
+        call(base, "DELETE", f"/api/profiles/{pid}")
+
+
+def test_review_drafts_and_worker_status(base):
+    from .test_imports import proposals
+    from .helpers import drain
+    from tools.worker import worker
+
+    drain(base)
+    with playwright.sync_playwright() as pw:
+        executable = os.getenv("CHROMIUM_PATH", pw.chromium.executable_path)
+        if not os.path.isfile(executable):
+            pytest.skip("Chromium is not installed")
+        browser = pw.chromium.launch(executable_path=executable)
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.set_default_timeout(6000)
+        _, profile = call(base, "POST", "/api/profiles", body={"name": "Review test"})
+        pid = profile["id"]
+        page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
+        page.goto(base)
+        page.click("#upload")
+        page.set_input_files("#pick input:not([capture])", {
+            "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
+        page.wait_for_selector(".batch[data-status=pending]")
+        page.click("#review-close")
+        assert worker.run_once(worker.Client(base), worker.Engines(analyze=proposals))
+        page.reload()
+        page.click("#review-open")
+        page.wait_for_selector(".approve")
+        assert "Worker online" in page.inner_text("#status")
+        assert page.locator(".proposal").count() == 2
+        assert page.evaluate("document.querySelector('#review').scrollWidth <= document.querySelector('#review').clientWidth")
+        assert page.locator(".proposal [name=color]").first.input_value() == "Blue"
+        page.locator(".proposal [name=name]").first.fill("My shirt")
+        page.locator(".proposal [name=use]").last.uncheck()
+        page.evaluate("refreshImports()")
+        page.click(".approve")
+        page.wait_for_selector("#review", state="hidden")
+        saved = call(base, "GET", f"/api/profiles/{pid}/items")[1]
+        assert len(saved) == 1 and saved[0]["name"] == "My shirt"
+        assert saved[0]["cutout_url"] and saved[0]["season"] == "summer"
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")

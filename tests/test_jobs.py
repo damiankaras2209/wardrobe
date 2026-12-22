@@ -129,9 +129,9 @@ def test_upgrade_enqueues_existing_worn_photos_once(tmp_path, monkeypatch):
     # Use a separate database so the running server's data directory stays untouched.
     monkeypatch.setattr(db, "data_dir", lambda: tmp_path)
     conn = db.connect()
-    for migration in db.MIGRATIONS[:-1]:
+    for migration in db.MIGRATIONS[:-2]:
         conn.executescript(migration)
-    conn.execute(f"PRAGMA user_version = {len(db.MIGRATIONS) - 1}")
+    conn.execute(f"PRAGMA user_version = {len(db.MIGRATIONS) - 2}")
     conn.execute("INSERT INTO profiles(name) VALUES ('Existing')")
     conn.execute("INSERT INTO items(profile_id, name, category, photo, thumb, shot) "
                  "VALUES (1, 'Jacket', 'outerwear', 'original.jpg', 'thumb.webp', 'worn')")
