@@ -8,18 +8,64 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="studio.css">
 </head>
 <body>
 <header>
+  <div class="sky"></div>
+  <img class="guide" src="guide.svg" alt="">
+  <div class="bubble"><strong id="hello">Welcome</strong><span id="advice" aria-live="polite"></span></div>
+  <div class="day">
+    <div><small id="date"></small><time id="clock"></time></div>
+    <button id="weather">Set city</button>
+  </div>
+  <div class="account">
   <select id="profile" aria-label="Profile"></select>
   <button id="manage" class="ghost" title="Manage profiles" aria-label="Manage profiles">⚙</button>
-</header>
-<div id="status" role="status" hidden></div>
+  </div>
+
 <nav id="views">
-  <button data-view="clothes" class="on">Clothes</button>
+  <button data-view="studio" class="on">Styling</button>
+  <button data-view="clothes">Clothes</button>
   <button data-view="outfits">Outfits</button>
   <button data-view="people">Photos of me</button>
 </nav>
+</header>
+<div id="status" role="status" hidden></div>
+<section id="studio" hidden>
+  <section class="panel outfit">
+    <div class="bar"><h2>Look</h2><button class="plain" id="reset">Clear</button></div>
+    <div id="composition"></div>
+    <input id="look-name" placeholder="Look name" maxlength="120" aria-label="Look name">
+    <button id="save-look">♡ &nbsp; Save Look</button>
+    <button id="suggest" class="plain">✧ &nbsp; Get Outfit Suggestions</button>
+    <small id="feedback" role="status"></small>
+  </section>
+  <section class="panel closet">
+    <div class="bar"><h2>Closet</h2><button id="upload">＋ Add item</button></div>
+    <nav id="sections" aria-label="Closet sections"></nav>
+    <div class="browse">
+      <nav id="filters" aria-label="Filter by category"></nav>
+      <div id="rail"></div>
+    </div>
+  </section>
+  <section class="panel saved">
+    <div class="bar"><h2>Saved looks</h2><small id="total"></small></div>
+    <div id="favorites"></div>
+  </section>
+</section>
+<dialog id="location">
+  <form id="city-form">
+    <h2>Local weather</h2>
+    <label>City<input id="city" maxlength="100" required placeholder="e.g. Warsaw"></label>
+    <p class="hint">Open-Meteo receives the city and its coordinates for the forecast. This browser remembers your choice.</p>
+    <p class="error" id="city-error" role="alert"></p>
+    <div class="row"><button type="button" class="plain" id="forget">Turn off</button>
+    <button type="button" class="ghost" id="dismiss">Close</button><button>Search</button></div>
+    <div id="matches"></div>
+    <a href="https://open-meteo.com/">Weather by Open-Meteo</a>
+  </form>
+</dialog>
 <nav id="cats"></nav>
 <main>
   <p id="empty" hidden></p>
@@ -119,5 +165,6 @@
 
 <dialog id="view-dlg"><img id="big" alt=""><div class="row end"><button type="button" id="view-close" class="ghost">Close</button></div></dialog>
 <script src="app.js"></script>
+<script src="studio.js"></script>
 </body>
 </html>

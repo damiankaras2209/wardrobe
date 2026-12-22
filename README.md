@@ -2,10 +2,18 @@
 
 Self-hosted web app to catalogue the clothes you own and visualize outfits.
 
-**Status:** working: profiles (one wardrobe per person), a clothing database, photo upload (camera, file
-picker or drag and drop onto the page), and a web interface. You can put items together into saved outfits with a flat-lay preview, and render them on a photo of yourself. A
-Windows worker on a GPU desktop removes backgrounds and does the try-on renders. Outfit building and try-on rendering are next, see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## Styling
+
+Choose a profile, add clothing photos, then tap a piece to put it in the preview. Tap again to remove it.
+A one-piece replaces the top and bottom. Save the look and open it from Saved looks to edit it or try it on.
+Use Clothes to manage individual items. Drafts reset when you switch profiles.
+
+Set city is optional. The browser sends the city search and selected coordinates to Open-Meteo,
+stores the chosen city locally across profiles, and refreshes the weather every 30 minutes.
+Open the weather panel and select Turn off to clear it. The clock uses device time.
+Suggestions use the clothes in your profile, favor matching season tags and include outerwear
+when available below 14 °C or at a daily rain probability of at least 50%.
+Without weather, suggestions use a random combination. No calendar or smart home setup is required.
 
 ## Install
 
@@ -43,3 +51,7 @@ Without it everything else works; new photos and renders just wait in the queue 
 `tools/worker` is the Windows worker. `tools/tryon-test` is a separate Windows kit for checking try-on quality on a GPU.
 
 There is no login: use it only on a trusted network.
+
+The optional Styling browser test runs with `pip install playwright` and `playwright install chromium`
+before `python -m pytest`. Alternatively set `CHROMIUM_PATH` to an installed executable.
+Weather requests are mocked in this test.

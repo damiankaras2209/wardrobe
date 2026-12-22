@@ -1,6 +1,6 @@
 const $ = (s, r = document) => r.querySelector(s);
 const state = {
-  profiles: [], pid: null, meta: { categories: [], seasons: [], shots: [] }, view: "clothes", cat: "all",
+  profiles: [], pid: null, meta: { categories: [], seasons: [], shots: [] }, view: "studio", cat: "all",
   items: [], photos: [], outfits: [], build: null, editing: null, file: null, queue: [], busy: null,
 };
 
@@ -37,19 +37,34 @@ async function loadProfiles() {
   await loadContent();
 }
 
+let requestId = 0;
 async function loadContent() {
-  if (state.pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
-  if (state.view === "people") state.photos = await api(`/profiles/${state.pid}/people`);
-  else state.items = await api(`/profiles/${state.pid}/items`);
-  if (state.view === "outfits") state.outfits = await api(`/profiles/${state.pid}/outfits`);
+  const request = ++requestId;
+  const { pid, view } = state;
+  if (pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
+  const base = `/profiles/${pid}/`;
+  const [data, outfits] = await Promise.all([
+    api(base + (view === "people" ? "people" : "items")),
+    view === "outfits" || view === "studio" ? api(base + "outfits") : null,
+  ]);
+  if (request !== requestId) return;
+  if (view === "people") state.photos = data;
+  else state.items = data;
+  if (outfits) state.outfits = outfits;
   render();
 }
 
 function render() {
   const view = state.view, clothes = view === "clothes";
   document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
-  const cats = ["all", ...state.meta.categories];
+  const studio = view === "studio";
+  $("main").hidden = studio;
+  $("#studio").hidden = !studio;
+  $("#add").hidden = studio || state.pid == null;
   $("#cats").hidden = !clothes;
+  updateGuide();
+  if (studio) return renderStudio();
+  const cats = ["all", ...state.meta.categories];
   $("#cats").replaceChildren(...cats.map(c => {
     const b = el("button", { textContent: c === "all" ? "All" : label(c), className: c === state.cat ? "on" : "" });
     b.onclick = () => { state.cat = c; render(); };
@@ -63,7 +78,7 @@ function render() {
     : clothes ? "No clothes here yet. Tap + or drop photos here."
     : view === "outfits" ? (state.items.length ? "No outfits yet. Tap + to put one together." : "Add some clothes first, then build outfits here.")
     : "No photos yet. Tap + or drop a full-body photo of yourself here.";
-  $("#add").hidden = state.pid == null;
+
   $("#grid").replaceChildren(...list.map(x => {
     if (view === "outfits") {
       const r = x.render, fresh = r && r.status === "done" && !r.stale && r.thumb_url;
@@ -496,17 +511,17 @@ window.addEventListener("drop", e => {
 $("#profile").onchange = e => { state.pid = Number(e.target.value); remember("profile", state.pid); loadContent(); };
 document.querySelectorAll("#views button").forEach(b => b.onclick = () => { state.view = b.dataset.view; loadContent(); });
 $("#add").onclick = () => {
-  if (state.view === "clothes") { state.queue = []; openItem(null); }
+  if (["studio", "clothes"].includes(state.view)) { state.queue = []; openItem(null); }
   else if (state.view === "outfits") openBuilder(null);
   else { $("#people-error").textContent = ""; $("#people-dlg").showModal(); }
 };
 $("#pick input:not([capture])").multiple = true;
 
-(async () => {
+window.addEventListener("DOMContentLoaded", async () => {
   try {
     state.meta = await api("/meta");
     await loadProfiles();
     await pollStatus();
     if (!state.profiles.length) $("#profiles-dlg").showModal();
-  } catch (err) { $("#empty").hidden = false; $("#empty").textContent = "Cannot reach the server: " + err.message; }
-})();
+  } catch (err) { $("main").hidden = false; $("#empty").hidden = false; $("#empty").textContent = "Cannot reach the server: " + err.message; }
+});
