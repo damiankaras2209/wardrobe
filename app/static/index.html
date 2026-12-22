@@ -86,17 +86,25 @@
     </div>
     <p id="queue-note" class="hint" hidden></p>
     <div id="imgs">
-      <img id="preview" alt="" hidden>
+      <div id="source" hidden>
+        <img id="preview" alt="Original photo" draggable="false" hidden>
+        <div id="selection" hidden></div>
+      </div>
       <img id="cutout" alt="Background removed" hidden>
     </div>
-    <p id="cut-status" class="hint" hidden></p>
-    <button type="button" id="cut-retry" class="ghost" hidden>Remove background again</button>
+    <div id="selection-tools" hidden>
+      <p class="hint">Drag around one item or person if there are several. Leave a small margin.</p>
+      <button type="button" class="ghost" id="whole" hidden>Use whole photo</button>
+    </div>
+    <p id="cut-status" role="status" class="hint" hidden></p>
+    <button type="button" id="cut-retry" class="ghost" hidden>Retry cutout</button>
     <div id="fields">
-      <label>Name<input name="name" required maxlength="120" placeholder="e.g. Blue Oxford shirt"></label>
+      <label>Photo shows<select name="shot"></select></label>
+      <p class="hint" id="shot-help"></p>
       <label>Category<select name="category" required></select></label>
+      <label>Name<input name="name" maxlength="120" placeholder="Defaults to category and color"></label>
       <label>Color<input name="color" maxlength="40"></label>
       <label>Season<select name="season"></select></label>
-      <label>Photo shows<select name="shot"></select></label>
       <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
     </div>
     <p class="error" id="item-error" role="alert"></p>

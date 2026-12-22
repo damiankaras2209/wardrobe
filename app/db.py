@@ -108,6 +108,13 @@ MIGRATIONS = [
     """,
     # FASHN: "if original garments are not removed properly, turn segmentation_free off" (we call it masked).
     "ALTER TABLE renders ADD COLUMN masked INTEGER NOT NULL DEFAULT 0;",
+    # Normalized rectangle [left, top, right, bottom] on the oriented original.
+    """
+    ALTER TABLE items ADD COLUMN focus TEXT;
+    INSERT INTO jobs(kind, item_id)
+        SELECT 'cutout', id FROM items WHERE shot = 'worn' AND cutout IS NULL
+        AND NOT EXISTS (SELECT 1 FROM jobs WHERE item_id = items.id AND kind = 'cutout');
+    """,
 ]
 
 

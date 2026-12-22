@@ -55,3 +55,53 @@ def test_styling(base):
         assert not errors
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")
+
+
+def test_add_select_and_refresh(base):
+    from .helpers import drain
+    import io
+    from PIL import Image
+
+    drain(base)
+    with playwright.sync_playwright() as pw:
+        executable = os.getenv("CHROMIUM_PATH", pw.chromium.executable_path)
+        if not os.path.isfile(executable):
+            pytest.skip("Chromium is not installed")
+        browser = pw.chromium.launch(executable_path=executable)
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.set_default_timeout(5000)
+        _, profile = call(base, "POST", "/api/profiles", body={"name": "Upload test"})
+        pid = profile["id"]
+        page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
+        page.goto(base)
+        page.click("#upload")
+        page.set_input_files("#pick input:not([capture])", {
+            "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
+        page.select_option("#item-form [name=shot]", "worn")
+        page.select_option("#item-form [name=category]", "shoes")
+        page.locator("#preview").scroll_into_view_if_needed()
+        box = page.locator("#preview").bounding_box()
+        page.mouse.move(box["x"] + box["width"] * .2, box["y"] + box["height"] * .4)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * .9, box["y"] + box["height"] * .8, steps=4)
+        page.mouse.up()
+        page.click("#item-save")
+        page.wait_for_selector('#rail button[title="Shoes"]')
+        job = call(base, "POST", "/api/worker/claim?selection=1")[1]
+        assert job["focus"] == pytest.approx([.2, .4, .9, .8], abs=.01)
+        assert job["shot"] == "worn" and job["category"] == "shoes"
+        page.click('[data-view="clothes"]')
+        page.click("#grid button")
+        page.fill("#item-form [name=name]", "In progress")
+        out = io.BytesIO()
+        img = Image.new("RGBA", (60, 60))
+        img.paste("black", (10, 10, 50, 50))
+        img.save(out, "PNG")
+        assert call(base, "POST", job["complete_url"], photo=out.getvalue(), field="result")[0] == 200
+        page.evaluate("pollStatus()")
+        page.wait_for_selector('#cutout[src$="_cut.png"]')
+        assert page.input_value("#item-form [name=name]") == "In progress"
+        page.click("#item-cancel")
+        page.wait_for_selector('#grid img[src$="_cut.png"]')
+        browser.close()
+        call(base, "DELETE", f"/api/profiles/{pid}")

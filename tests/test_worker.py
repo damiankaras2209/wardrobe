@@ -149,3 +149,55 @@ def test_worker_passes_masking_and_refuses_unsupported_categories(base):
     with pytest.raises(ValueError, match="cannot dress 'shoes'"):
         worker.handle_render(Stub(), boom, worker.Engines(tryon=spy))
     assert flags == [True, True]  # the model was never called for the shoes
+
+
+def test_worn_selection_uses_context_then_excludes_second_person(base):
+    drain(base)
+    pid, item = add_item(base, "Two people", photo())
+    path = f"/api/items/{item['id']}"
+    call(base, "PATCH", path, {"shot": "worn", "focus": [.5, 0, 1, 1], "category": "bottom"})
+
+    def segment(img, category):
+        assert img.size == (400, 300) and category == "bottom"
+        mask = Image.new("L", img.size)
+        mask.paste(255, (20, 40, 165, 250))
+        mask.paste(255, (260, 100, 360, 250))
+        mask.paste(255, (220, 100, 230, 120))
+        return mask
+
+    client = worker.Client(base)
+    worker.run_once(client, worker.Engines(segment=segment))
+    original = call(base, "GET", f"/api/profiles/{pid}/items")[1][0]
+    assert original["cutout_status"] == "done"
+    cut = Image.open(io.BytesIO(client.download(original["cutout_url"])))
+    assert cut.getchannel("A").histogram()[255] == 100 * 150
+    pending = call(base, "POST", path + "/reprocess")[1]
+    assert pending["cutout_url"] == original["cutout_url"] and pending["cutout_status"] == "pending"
+    worker.run_once(client, worker.Engines(segment=lambda img, cat: Image.new("L", img.size)))
+    failed = call(base, "GET", f"/api/profiles/{pid}/items")[1][0]
+    assert failed["cutout_status"] == "failed" and failed["cutout_url"] == original["cutout_url"]
+    assert call(base, "PATCH", path, {"shot": "flat"})[1]["cutout_url"] is None
+    assert call(base, "GET", original["cutout_url"])[0] == 404
+    drain(base)
+
+
+def test_pair_and_background_noise():
+    mask = Image.new("L", (200, 200))
+    mask.paste(255, (25, 30, 65, 110))
+    mask.paste(255, (120, 35, 155, 110))
+    mask.paste(255, (190, 160, 199, 180))
+    rgb = Image.new("RGB", mask.size)
+    assert worker.isolate(rgb, mask, "shoes").getchannel("A").histogram()[255] == 5825
+    assert worker.isolate(rgb, mask, "top").getchannel("A").histogram()[255] == 3200
+
+
+def test_local_decoder_error_is_reported(base):
+    drain(base)
+    pid, _ = add_item(base, "Decoder", photo())
+
+    def bad_image(img):
+        raise OSError("Decoder failed")
+
+    assert worker.run_once(worker.Client(base), worker.Engines(remove=bad_image))
+    row = call(base, "GET", f"/api/profiles/{pid}/items")[1][0]
+    assert row["cutout_status"] == "failed" and row["cutout_error"] == "Decoder failed"

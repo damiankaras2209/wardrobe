@@ -93,3 +93,15 @@ button:hover:not(:disabled){filter:brightness(.93)}
 @media(max-width:760px){
  #weather{border:0;max-height:44px}
 }
+
+/* The selection is relative to the displayed, EXIF-oriented photo, without letterboxing. */
+#source{position:relative;max-width:100%;width:fit-content;overflow:hidden;cursor:crosshair;touch-action:none;user-select:none;border-radius:10px}
+#imgs #preview{display:block;width:auto;height:auto;max-width:100%;max-height:36vh;pointer-events:none}
+#source:has(+ #cutout:not([hidden])){max-width:56%}
+#imgs #cutout{flex:0 1 auto;max-width:40%;max-height:36vh}
+#selection{position:absolute;border:2px solid white;box-shadow:0 0 0 1px #155793,0 0 0 1000px #092b4e88;pointer-events:none}
+#selection-tools .hint,#shot-help{margin:6px 0;font-size:13px}
+#cut-status{color:var(--accent)}
+.card img.isolated{object-fit:contain;background:white;padding:6px}
+#rail small{display:block;color:var(--muted)}
+.pick img{object-fit:contain}

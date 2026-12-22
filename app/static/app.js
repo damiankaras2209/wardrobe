@@ -38,13 +38,13 @@ async function loadProfiles() {
 }
 
 let requestId = 0;
-async function loadContent() {
+async function loadContent(freshItems) {
   const request = ++requestId;
   const { pid, view } = state;
   if (pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
   const base = `/profiles/${pid}/`;
   const [data, outfits] = await Promise.all([
-    api(base + (view === "people" ? "people" : "items")),
+    view === "people" ? api(base + "people") : freshItems || api(base + "items"),
     view === "outfits" || view === "studio" ? api(base + "outfits") : null,
   ]);
   if (request !== requestId) return;
@@ -91,9 +91,13 @@ function render() {
       card.onclick = () => openBuilder(x);
       return card;
     }
-    const img = el("img", { src: x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
+    const img = el("img", { src: x.cutout_url || x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
     const card = el("button", { className: "card", type: "button" }, img);
-    if (clothes) card.append(el("div", { className: "info" }, x.name, el("small", { textContent: [label(x.category), x.color].filter(Boolean).join(" · ") })));
+    if (clothes) {
+      if (x.cutout_url) img.className = "isolated";
+      card.append(el("div", { className: "info" }, x.name,
+        el("small", { textContent: [label(x.category), x.color, cutLabel(x)].filter(Boolean).join(" · ") })));
+    }
     card.onclick = () => clothes ? openItem(x) : openBig(x);
     return card;
   }));
@@ -188,7 +192,7 @@ function renderBuilder() {
   const shown = state.items.filter(i => bd.cat === "all" || i.category === bd.cat);
   $("#outfit-picker").replaceChildren(...shown.map(i => {
     const b = el("button", { type: "button", className: "pick" + (bd.ids.includes(i.id) ? " on" : ""), title: i.name },
-      el("img", { src: i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
+      el("img", { src: i.cutout_url || i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
     b.onclick = () => {
       bd.ids = bd.ids.includes(i.id) ? bd.ids.filter(x => x !== i.id) : [...bd.ids, i.id];
       renderBuilder();
@@ -301,10 +305,32 @@ async function pollStatus() {
     const box = $("#status");
     box.hidden = waiting === 0;
     state.workerOnline = s.worker_online;
-    box.textContent = !waiting ? "" : s.worker_online
-      ? `Desktop worker is busy (${waiting} left)…`
-      : `${waiting} task${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
-    if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg") && !isOpen("#outfit-dlg")) await loadContent();
+    box.textContent = !waiting ? "" : !s.worker_online && !s.running
+      ? `${waiting} tasks waiting. Start run.bat on the desktop worker.`
+      : s.needs_selection_worker && !s.running ? "Selected or worn items are waiting. Start the updated desktop worker."
+      : s.needs_render_worker && !s.running ? "Renders are waiting for a worker with try-on enabled."
+      : `Desktop worker · ${s.running} processing · ${s.pending} queued`;
+    const active = i => ["pending", "running"].includes(i.cutout_status);
+    const editing = isOpen("#item-dlg") && state.editing;
+    const changed = state.busy !== null && waiting !== state.busy;
+    const pending = state.view !== "people" && state.items.some(active);
+    if (state.pid != null && !isOpen("#outfit-dlg") && (changed || pending || (editing && active(editing)))) {
+      const pid = state.pid, request = requestId;
+      const fresh = await api(`/profiles/${pid}/items`);
+      if (request !== requestId || state.pid !== pid) return;
+      if (editing && state.editing === editing && isOpen("#item-dlg")) {
+        const updated = fresh.find(i => i.id === editing.id);
+        if (updated) {
+          state.editing = updated;
+          showCutStatus(updated);
+        }
+      }
+      const same = fresh.length === state.items.length && fresh.every((item, index) => {
+        const old = state.items[index];
+        return item.id === old.id && item.cutout_status === old.cutout_status && item.cutout_url === old.cutout_url;
+      });
+      if (!same || (changed && ["studio", "outfits"].includes(state.view))) await loadContent(fresh);
+    }
     state.busy = waiting;
   } catch (e) { /* server restarting: try again next time */ }
 }
@@ -324,26 +350,84 @@ function fillSelect(sel, values, current, names, placeholder) {
   if (placeholder) opts.unshift(el("option", { value: "", textContent: placeholder, disabled: true, selected: !current }));
   sel.replaceChildren(...opts);
 }
+function cutLabel(item) {
+  return { pending: "Queued", running: "Cutting out…", failed: "Cutout failed · Edit" }[item.cutout_status] || "";
+}
+
+const source = $("#source");
+let focusBox = null, previewURL = null, dragStart = null;
+function setFocus(box) {
+  focusBox = box;
+  const overlay = $("#selection");
+  overlay.hidden = $("#whole").hidden = !box;
+  if (box) {
+    const [x, y, right, bottom] = box;
+    Object.assign(overlay.style, { left: x * 100 + "%", top: y * 100 + "%",
+      width: (right - x) * 100 + "%", height: (bottom - y) * 100 + "%" });
+  }
+  updateShotHelp();
+}
+function updateShotHelp() {
+  const f = $("#item-form"), item = state.editing;
+  const modified = item && (item.shot !== f.shot.value || item.category !== f.category.value ||
+    JSON.stringify(item.focus) !== JSON.stringify(focusBox));
+  $("#shot-help").textContent = f.shot.value === "worn"
+    ? "Choose the visible garment. The worker removes the person and other categories. Jackets and tops share a mask."
+    : "The worker keeps the main object inside the selection. For shoes, include both.";
+  if (modified) {
+    $("#cut-status").hidden = false;
+    $("#cut-status").textContent = "Save to cut out the new selection.";
+    $("#cut-retry").hidden = true;
+  }
+}
+function point(e) {
+  const r = source.getBoundingClientRect();
+  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(v => Math.max(0, Math.min(1, v)));
+}
+source.onpointerdown = e => {
+  if (!e.isPrimary || e.button !== 0) return;
+  source.setPointerCapture(e.pointerId);
+  dragStart = { point: point(e), previous: focusBox };
+};
+source.onpointermove = e => {
+  if (!dragStart || !e.isPrimary) return;
+  const [x, y] = dragStart.point, [u, v] = point(e);
+  setFocus([Math.min(x, u), Math.min(y, v), Math.max(x, u), Math.max(y, v)]);
+};
+source.onpointerup = source.onpointercancel = e => {
+  if (!dragStart || !e.isPrimary) return;
+  if (e.type === "pointercancel" || !focusBox || focusBox[2] - focusBox[0] < .02 || focusBox[3] - focusBox[1] < .02)
+    setFocus(dragStart.previous);
+  dragStart = null;
+  showCutStatus(state.editing);
+};
+$("#whole").onclick = () => { setFocus(null); showCutStatus(state.editing); };
+$("#item-form").shot.onchange = $("#item-form").category.onchange = () => showCutStatus(state.editing);
+
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
   cut.hidden = !(item && item.cutout_url);
-  if (item && item.cutout_url) cut.src = item.cutout_url;
+  if (item && item.cutout_url && cut.getAttribute("src") !== item.cutout_url) cut.src = item.cutout_url;
   const text = !item ? "" : {
     pending: "Background removal is waiting for the desktop worker.",
     running: "Background is being removed…",
     failed: "Background removal failed: " + item.cutout_error,
   }[item.cutout_status] || "";
   note.hidden = !text; note.textContent = text;
-  retry.hidden = !item || !["failed", "done"].includes(item.cutout_status);
+  retry.hidden = !item || !["failed", "done", "none"].includes(item.cutout_status);
+  updateShotHelp();
 }
 function openItem(item) {
   const dlg = $("#item-dlg"), f = $("#item-form");
+  dlg.scrollTop = 0;
   state.editing = item || null; state.file = null;
   $("#item-error").textContent = "";
   $("#item-title").textContent = item ? "Edit clothing" : "Add clothing";
   f.reset();
   // No default category: a forgotten default sends shoes or a watch to the try-on model as a "top".
-  fillSelect(f.category, state.meta.categories, item ? item.category : (state.cat !== "all" ? state.cat : ""), null, item ? null : "Choose a category…");
+  const initialCategory = state.view === "studio"
+    ? (sections[draft.section].length === 1 ? sections[draft.section][0] : draft.filter) : state.cat;
+  fillSelect(f.category, state.meta.categories, item ? item.category : (initialCategory !== "all" ? initialCategory : ""), null, item ? null : "Choose a category…");
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
   fillSelect(f.shot, state.meta.shots, item ? item.shot : "flat", SHOT_LABELS);
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }
@@ -352,7 +436,8 @@ function openItem(item) {
   $("#item-save").hidden = !item;
   $("#item-delete").hidden = !item;
   const pv = $("#preview");
-  pv.hidden = !item;
+  pv.hidden = source.hidden = $("#selection-tools").hidden = !item;
+  setFocus(item?.focus || null);
   pv.src = item ? item.photo_url : "";
   showCutStatus(item);
   const note = $("#queue-note");
@@ -363,9 +448,11 @@ function openItem(item) {
 function setFile(file) {
   state.file = file;
   const pv = $("#preview");
-  pv.src = URL.createObjectURL(file); pv.hidden = false;
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  pv.src = previewURL = URL.createObjectURL(file);
+  pv.hidden = source.hidden = $("#selection-tools").hidden = false;
   $("#pick").hidden = true; $("#fields").hidden = false; $("#item-save").hidden = false;
-  $("#item-form").name.focus();
+  $("#item-form").shot.focus({ preventScroll: true });
 }
 // Take the next photo from the queue, or close the dialog when there is none.
 function nextQueued() {
@@ -391,19 +478,29 @@ function addFiles(files) {
 }
 bindPick($("#pick"), addFiles);
 $("#item-cancel").onclick = () => { state.queue = []; $("#item-dlg").close(); };
-$("#item-dlg").addEventListener("close", () => { state.queue = []; });
+$("#item-dlg").addEventListener("close", () => {
+  state.queue = [];
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = dragStart = state.editing = state.file = null;
+  pollStatus();
+});
 $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
-  const data = { name: f.name.value, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
+  const defaultName = [f.color.value.trim(), label(f.category.value)].filter(Boolean).join(" ");
+  const data = { focus: focusBox, name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
   btn.disabled = true; $("#item-error").textContent = "";
   try {
     if (state.editing) await api(`/items/${state.editing.id}`, jsonOpts("PATCH", data));
     else {
       const fd = new FormData();
-      Object.entries(data).forEach(([k, v]) => fd.append(k, v));
+      Object.entries(data).forEach(([k, v]) => fd.append(k, k === "focus" ? JSON.stringify(v) : v));
       fd.append("photo", state.file);
       await api(`/profiles/${state.pid}/items`, { method: "POST", body: fd });
+      if (state.view === "studio") {
+        draft.section = Object.keys(sections).find(key => sections[key].includes(data.category)) || "Garments";
+        draft.filter = "all";
+      } else if (state.cat !== data.category) state.cat = "all";
     }
     state.file = null;
     await loadProfiles();
@@ -419,8 +516,12 @@ $("#item-delete").onclick = async () => {
 };
 $("#cut-retry").onclick = async () => {
   try {
-    state.editing = await api(`/items/${state.editing.id}/reprocess`, { method: "POST" });
-    showCutStatus(state.editing); $("#cutout").hidden = true;
+    const id = state.editing.id;
+    const updated = await api(`/items/${id}/reprocess`, { method: "POST" });
+    if (state.editing?.id !== id) return;
+    state.editing = updated;
+    showCutStatus(updated);
+    await loadContent();
     pollStatus();
   } catch (err) { $("#item-error").textContent = err.message; }
 };

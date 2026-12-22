@@ -126,12 +126,15 @@ def test_render_cleanup_and_ownership(base):
     assert call(base, "POST", "/api/outfits/9999/renders", {"person_photo_id": 1})[0] == 404
 
 
-def test_worn_photos_use_original_and_skip_cutout(base):
+def test_worn_photos_use_original_for_tryon_and_queue_segmentation(base):
     drain(base)
     pid = call(base, "POST", "/api/profiles", {"name": "R worn"})[1]["id"]
     item = call(base, "POST", f"/api/profiles/{pid}/items", fields={"name": "Worn tee", "category": "top", "shot": "worn"}, photo=png())[1]
-    assert item["shot"] == "worn" and item["cutout_status"] == "none"
-    assert call(base, "POST", "/api/worker/claim?kinds=cutout")[0] == 204  # no background removal queued
+    assert item["shot"] == "worn" and item["cutout_status"] == "pending"
+    assert call(base, "POST", "/api/worker/claim?kinds=cutout")[0] == 204  # legacy workers cannot parse worn photos
+    job = call(base, "POST", "/api/worker/claim?kinds=cutout&selection=1")[1]
+    assert job["shot"] == "worn" and job["category"] == "top"
+    call(base, "POST", job["fail_url"], {"error": "test"})
     person = call(base, "POST", f"/api/profiles/{pid}/people", fields={}, photo=png())[1]
     o = call(base, "POST", f"/api/profiles/{pid}/outfits", {"item_ids": [item["id"]]})[1]
     call(base, "POST", f"/api/outfits/{o['id']}/renders", {"person_photo_id": person["id"]})
@@ -172,3 +175,29 @@ def test_shoes_and_accessories_never_reach_the_model(base):
     assert [s["item_id"] for s in job["steps"]] == [ids["Tee"]]
     only = outfit(base, pid, ids, "Boots", "Watch")
     assert call(base, "POST", f"/api/outfits/{only['id']}/renders", {"person_photo_id": person["id"]})[0] == 400
+
+
+def test_selected_photo_uses_only_cutout_for_tryon(base):
+    drain(base)
+    pid, ids, person = make_world(base, "Focused")
+    drain(base)
+    path = f"/api/items/{ids['Tee']}"
+    call(base, "PATCH", path, {"focus": [.2, .2, .8, .8], "shot": "worn"})
+    o = outfit(base, pid, ids, "Tee")
+    render = f"/api/outfits/{o['id']}/renders"
+    body = {"person_photo_id": person["id"]}
+    assert call(base, "POST", render, body)[0] == 400
+    job = call(base, "POST", "/api/worker/claim?selection=1")[1]
+    result = Image.new("RGBA", (60, 60))
+    result.paste("red", (10, 10, 50, 50))
+    buf = io.BytesIO()
+    result.save(buf, "PNG")
+    assert call(base, "POST", job["complete_url"], photo=buf.getvalue(), field="result")[0] == 200
+    assert call(base, "POST", render, body)[0] == 201
+    job = call(base, "POST", "/api/worker/claim?kinds=render")[1]
+    assert job["steps"][0]["garment_url"].endswith("_cut.png")
+    assert job["steps"][0]["garment_photo_type"] == "flat-lay"
+    call(base, "POST", job["complete_url"], photo=result_png(), field="result")
+    assert call(base, "PATCH", path, {"focus": None})[0] == 200
+    assert call(base, "GET", f"/api/profiles/{pid}/outfits")[1][0]["render"]["stale"]
+    drain(base)

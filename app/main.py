@@ -21,7 +21,7 @@ STATIC = Path(__file__).parent / "static"
 STALE_SECONDS = 600  # a job claimed this long ago is assumed abandoned and handed out again
 ONLINE_SECONDS = 30  # worker counts as online if it asked for work this recently
 KINDS = {"cutout", "render"}
-WORKER_SEEN = {"t": 0.0}
+WORKER_SEEN = {"t": 0.0, "selection": 0.0, "render": 0.0}
 ITEM_SELECT = """SELECT items.*,
   (SELECT status FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_status,
   (SELECT error FROM jobs j WHERE j.item_id = items.id AND j.kind = 'cutout' ORDER BY j.id DESC LIMIT 1) AS cutout_error
@@ -57,7 +57,8 @@ def item_out(r) -> dict:
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
-        "cutout_status": "done" if r["cutout"] else (r["cutout_status"] or "none"),
+        "focus": json.loads(r["focus"]) if r["focus"] else None,
+        "cutout_status": r["cutout_status"] or ("done" if r["cutout"] else "none"),
         "cutout_error": r["cutout_error"] or "",
         "created_at": r["created_at"],
     }
@@ -188,6 +189,20 @@ def validated_fields(src: dict, partial: bool = False) -> dict:
         out["shot"] = clean(src.get("shot") or "flat", 10)
         if out["shot"] not in db.SHOTS:
             raise HTTPException(400, "Shot must be one of: " + ", ".join(db.SHOTS))
+    if not partial or "focus" in src:
+        box = src.get("focus")
+        if isinstance(box, str):
+            try:
+                box = json.loads(box)
+            except ValueError:
+                raise HTTPException(400, "Invalid selection.")
+        if box is not None and not (
+            isinstance(box, list) and len(box) == 4
+            and all(type(v) in (float, int) and 0 <= v <= 1 for v in box)
+            and box[2] - box[0] >= .02 and box[3] - box[1] >= .02
+        ):
+            raise HTTPException(400, "Select a larger area around the garment.")
+        out["focus"] = json.dumps(box) if box is not None else None
     if not partial or "color" in src:
         out["color"] = clean(src.get("color"), 40)
     if not partial or "notes" in src:
@@ -218,7 +233,7 @@ async def create_item(request):
     finally:
         conn.close()
     async with request.form() as form:
-        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot")})
+        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot", "focus")})
         data = await read_photo(form)
     try:
         photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(pid) / "items")
@@ -227,10 +242,9 @@ async def create_item(request):
     conn = db.connect()
     try:
         cur = conn.execute(
-            "INSERT INTO items(profile_id, name, category, color, season, notes, shot, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?)",
-            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], photo, thumb))
-        if fields["shot"] == "flat":  # cutting a person out of a worn-photo would be useless
-            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
+            "INSERT INTO items(profile_id, name, category, color, season, notes, shot, focus, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], fields["focus"], photo, thumb))
+        conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
         conn.commit()
         row = get_item(conn, cur.lastrowid)
         return JSONResponse(item_out(row), status_code=201)
@@ -245,16 +259,35 @@ def get_item(conn, iid: int):
     return row
 
 
+def invalidate_renders(conn, iid):
+    """Keep the saved render but stop serving it as current when its source changes."""
+    conn.execute(
+        "UPDATE renders SET signature = '' WHERE status IN ('running','done') "
+        "AND outfit_id IN (SELECT outfit_id FROM outfit_items WHERE item_id = ?) "
+        "AND EXISTS (SELECT 1 FROM json_each(renders.steps) WHERE json_extract(value, '$.item_id') = ?)",
+        (iid, iid))
+
+
 async def update_item(request):
     iid = int(request.path_params["iid"])
     fields = validated_fields(await read_json(request), partial=True)
     conn = db.connect()
     try:
-        get_item(conn, iid)
+        conn.execute("BEGIN IMMEDIATE")
+        old = get_item(conn, iid)
+        redo = any(k in fields and fields[k] != old[k] for k in ("category", "shot", "focus"))
+        if redo:
+            # Supersede any in-flight result for the previous selection.
+            conn.execute("DELETE FROM jobs WHERE item_id = ? AND kind = 'cutout'", (iid,))
+            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (iid,))
+            fields["cutout"] = None
+            invalidate_renders(conn, iid)
         if fields:
             sets = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE items SET {sets} WHERE id = ?", [*fields.values(), iid])
             conn.commit()
+        if redo:
+            remove_files(old["profile_id"], "items", old["cutout"])
         return JSONResponse(item_out(get_item(conn, iid)))
     finally:
         conn.close()
@@ -278,6 +311,7 @@ async def reprocess_item(request):
     iid = int(request.path_params["iid"])
     conn = db.connect()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         get_item(conn, iid)
         active = conn.execute(
             "SELECT 1 FROM jobs WHERE item_id = ? AND kind = 'cutout' AND status IN ('pending','running')", (iid,)
@@ -299,10 +333,18 @@ async def status(request):
         for table in ("jobs", "renders"):
             for r in conn.execute(f"SELECT status, COUNT(*) AS n FROM {table} GROUP BY status"):
                 counts[r["status"]] = counts.get(r["status"], 0) + r["n"]
+        selection = conn.execute(
+            "SELECT count(*) FROM jobs j JOIN items i ON i.id = j.item_id "
+            "WHERE j.status = 'pending' AND (i.shot = 'worn' OR i.focus IS NOT NULL)"
+        ).fetchone()[0]
+        renders = conn.execute("SELECT count(*) FROM renders WHERE status = 'pending'").fetchone()[0]
     finally:
         conn.close()
-    online = time.time() - WORKER_SEEN["t"] < ONLINE_SECONDS
-    return JSONResponse({"worker_online": online, "pending": counts.get("pending", 0), "running": counts.get("running", 0)})
+    now = time.time()
+    return JSONResponse({"worker_online": now - WORKER_SEEN["t"] < ONLINE_SECONDS,
+                         "needs_selection_worker": bool(selection and now - WORKER_SEEN["selection"] >= ONLINE_SECONDS),
+                         "needs_render_worker": bool(renders and now - WORKER_SEEN["render"] >= ONLINE_SECONDS),
+                         "pending": counts.get("pending", 0), "running": counts.get("running", 0)})
 
 
 def fail_render_row(conn, rid: int, message: str) -> None:
@@ -317,11 +359,14 @@ def render_job(conn, r):
         if it is None:
             fail_render_row(conn, r["id"], "An item of this outfit was deleted. Render again.")
             return None
-        use_cutout = it["shot"] == "flat" and it["cutout"]
+        if it["focus"] and not it["cutout"]:
+            fail_render_row(conn, r["id"], "Finish the selected cutout before rendering.")
+            return None
+        use_cutout = (it["shot"] == "flat" or it["focus"]) and it["cutout"]
         out_steps.append({
             "item_id": it["id"], "category": step["category"],
             "garment_url": url(it["profile_id"], "items", it["cutout"] if use_cutout else it["photo"]),
-            "garment_photo_type": "flat-lay" if it["shot"] == "flat" else "model",
+            "garment_photo_type": "flat-lay" if use_cutout or it["shot"] == "flat" else "model",
         })
     person = conn.execute("SELECT * FROM person_photos WHERE id = ?", (r["person_photo_id"],)).fetchone()
     return {
@@ -336,7 +381,12 @@ async def claim_job(request):
     kinds = [k for k in request.query_params.get("kinds", "cutout").split(",") if k in KINDS]
     if not kinds:
         return err("No supported job kinds requested.")
+    selection = request.query_params.get("selection") == "1"
     WORKER_SEEN["t"] = time.time()
+    if selection and "cutout" in kinds:
+        WORKER_SEEN["selection"] = time.time()
+    if "render" in kinds:
+        WORKER_SEEN["render"] = time.time()
     stale = time.time() - STALE_SECONDS
     conn = db.connect()
     try:
@@ -344,16 +394,21 @@ async def claim_job(request):
         if "cutout" in kinds:  # quick jobs first
             job = conn.execute(
                 "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
-                " ORDER BY id LIMIT 1", (stale,)).fetchone()
+                " AND (? OR item_id IN (SELECT id FROM items WHERE shot = 'flat' AND focus IS NULL))"
+                " ORDER BY id LIMIT 1", (stale, selection)).fetchone()
             if job is not None:
-                conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (time.time(), job["id"]))
+                lease = time.time()
+                conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (lease, job["id"]))
+                suffix = f"?lease={lease}"
                 item = conn.execute("SELECT * FROM items WHERE id = ?", (job["item_id"],)).fetchone()
                 conn.commit()
                 return JSONResponse({
                     "id": job["id"], "kind": job["kind"], "item_id": item["id"],
+                    "shot": item["shot"], "category": item["category"],
+                    "focus": json.loads(item["focus"]) if item["focus"] else None,
                     "photo_url": url(item["profile_id"], "items", item["photo"]),
-                    "complete_url": f"/api/worker/jobs/{job['id']}/complete",
-                    "fail_url": f"/api/worker/jobs/{job['id']}/fail",
+                    "complete_url": f"/api/worker/jobs/{job['id']}/complete" + suffix,
+                    "fail_url": f"/api/worker/jobs/{job['id']}/fail" + suffix,
                 })
         if "render" in kinds:
             while True:
@@ -374,6 +429,10 @@ async def claim_job(request):
         conn.close()
 
 
+def current_claim(request, job):
+    return job["status"] == "running" and request.query_params.get("lease") == str(job["claimed_at"])
+
+
 async def complete_job(request):
     jid = int(request.path_params["jid"])
     async with request.form() as form:
@@ -383,20 +442,26 @@ async def complete_job(request):
         job = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
         if job is None:
             raise HTTPException(404, "Job not found (the item may have been deleted).")
-        if job["status"] == "done":
-            raise HTTPException(409, "Job is already done.")
+        if not current_claim(request, job):
+            raise HTTPException(409, "This job is no longer assigned to this worker.")
         item = get_item(conn, job["item_id"])
         try:
             name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(item["profile_id"]) / "items")
         except ValueError as e:
             return err(str(e))
-        changed = conn.execute("UPDATE items SET cutout = ? WHERE id = ?", (name, item["id"])).rowcount
-        conn.execute("UPDATE jobs SET status = 'done', error = '' WHERE id = ?", (jid,))
+        changed = conn.execute(
+            "UPDATE jobs SET status = 'done', error = '' WHERE id = ? AND status = 'running' AND claimed_at = ?",
+            (jid, job["claimed_at"])).rowcount
+        if changed:
+            conn.execute("UPDATE items SET cutout = ? WHERE id = ?", (name, item["id"]))
+            if item["shot"] == "flat" or item["focus"]:
+                invalidate_renders(conn, item["id"])
         conn.commit()
     finally:
         conn.close()
     if not changed:
         remove_files(item["profile_id"], "items", name)
+        raise HTTPException(409, "This selection changed during processing.")
     else:
         remove_files(item["profile_id"], "items", item["cutout"])  # the replaced one, if any
     return JSONResponse({"ok": True})
@@ -446,7 +511,11 @@ async def fail_job(request):
     message = clean((await read_json(request)).get("error"), 300) or "Unknown error"
     conn = db.connect()
     try:
-        done = conn.execute("UPDATE jobs SET status = 'failed', error = ? WHERE id = ? AND status != 'done'", (message, jid)).rowcount
+        conn.execute("BEGIN IMMEDIATE")
+        job = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
+        if not job or not current_claim(request, job):
+            raise HTTPException(404, "Job not found or reassigned.")
+        done = conn.execute("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?", (message, jid)).rowcount
         conn.commit()
     finally:
         conn.close()
@@ -623,7 +692,10 @@ async def create_render(request):
             raise HTTPException(400, "Choose a photo of yourself first.")
         if conn.execute("SELECT 1 FROM person_photos WHERE id = ? AND profile_id = ?", (person_id, pid)).fetchone() is None:
             raise HTTPException(400, "That photo does not belong to this profile.")
-        steps, skipped = plan_render(load_outfits(conn, pid, oid)[0]["items"])
+        items = load_outfits(conn, pid, oid)[0]["items"]
+        steps, skipped = plan_render(items)
+        if any(i["focus"] and not i["cutout_url"] and i not in skipped for i in items):
+            raise HTTPException(400, "Finish the selected cutout before rendering.")
         if not steps:
             raise HTTPException(400, "Nothing in this outfit can be rendered. It needs a top, bottoms or a dress.")
         masked = bool(body.get("masked"))

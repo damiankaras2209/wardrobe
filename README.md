@@ -37,14 +37,20 @@ This rebuilds from the latest commit on `WARDROBE_REF`. Changes to
 Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/data` (database and photos).
 `docker compose down` keeps it; `docker compose down -v` deletes it.
 
-## Desktop worker (optional)
+## Turning photos into wardrobe items
 
-Background removal and try-on renders run on your GPU desktop, not on the server. See [tools/worker](tools/worker/README.md).
-Without it everything else works; new photos and renders just wait in the queue and show "waiting for the desktop worker".
+1. Start the [desktop worker](tools/worker/README.md) from the same branch as the server. It can cut out items on CPU or GPU.
+2. Select **Add item**, take a photo or choose files. For several files, review each in order.
+3. Choose **The item on its own** for a flat lay or **Worn by a person** for a street or mirror photo. Choose the category. Leaving the name blank uses the color and category.
+4. If there are several items or people, drag a rectangle around the target with a small margin. Save one category per item.
+5. The photo stays in the catalog while queued. **Clothes** shows progress. Open the item to compare the original with the cutout. Adjust the selection or photo type and save to redo it. **Retry cutout** reuses the saved settings.
+
+Processing runs locally on the worker. Turning it off leaves jobs queued. Existing worn photos without a previous job are queued once when upgrading.
+The worker cannot reconstruct hidden fabric. For overlapping layers, small jewelry or ambiguous silhouettes, use an individual photo.
 
 ## Development
 
-    pip install -r requirements.txt pytest
+    pip install -r requirements.txt pytest numpy scipy
     python -m pytest
     WARDROBE_DATA=./data uvicorn app.main:app --reload
 

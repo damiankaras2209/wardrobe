@@ -9,6 +9,8 @@ Jobs handled:
   render  show an outfit on a photo of the person (needs the try-on model, see setup-tryon.bat)
 """
 import argparse
+import hashlib
+import tempfile
 import io
 import os
 import sys
@@ -24,6 +26,10 @@ import json
 from PIL import Image, ImageChops
 
 
+class ServerUnavailable(OSError):
+    """Transport problems should leave work available for another attempt."""
+
+
 class Client:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
@@ -34,14 +40,18 @@ class Client:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
+            if e.code >= 500 or e.code == 429:
+                raise ServerUnavailable(f"HTTP {e.code}") from e
             return e.code, e.read()
+        except OSError as e:
+            raise ServerUnavailable(str(e)) from e
 
     def claim(self, kinds):
-        status, body = self._request("POST", "/api/worker/claim?kinds=" + ",".join(kinds), timeout=30)
+        status, body = self._request("POST", "/api/worker/claim?selection=1&kinds=" + ",".join(kinds), timeout=30)
         if status == 204:
             return None
         if status != 200:
-            raise RuntimeError(f"claim failed: HTTP {status} {body[:200]!r}")
+            raise ServerUnavailable(f"claim failed: HTTP {status} {body[:200]!r}")
         return json.loads(body)
 
     def download(self, path: str) -> bytes:
@@ -127,6 +137,8 @@ class Engines:
     remove: Callable = None  # image -> RGBA image with the background removed
     tryon: Optional[Callable] = None  # (person, garment, category, photo_type) -> image
 
+    segment: Optional[Callable] = None  # image, category -> alpha mask
+
 
 def preload_cuda() -> None:
     """Let onnxruntime find the CUDA 12 libraries that PyTorch ships, instead of needing a system-wide CUDA install."""
@@ -148,7 +160,9 @@ def make_remover(model: str):
         return threshold_remover
     from rembg import new_session, remove  # imported late so tests and --help work without it
 
-    session = new_session(model, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+    import onnxruntime as ort
+    providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+    session = new_session(model, providers=providers)
     try:
         print("Running on:", session.inner_session.get_providers()[0])
     except Exception:
@@ -156,14 +170,87 @@ def make_remover(model: str):
     return lambda img: remove(img, session=session)
 
 
-def trim(img: Image.Image, pad: float = 0.03) -> Image.Image:
-    """Crop to the visible part, with a little margin."""
-    box = img.getchannel("A").point(lambda a: 255 if a > 16 else 0).getbbox()
-    if box is None:
-        raise ValueError("No clothing detected in the photo.")
-    m = int(max(img.size) * pad)
-    l, t, r, b = box
-    return img.crop((max(0, l - m), max(0, t - m), min(img.width, r + m), min(img.height, b + m)))
+# Class IDs from Xenova/segformer_b2_clothes config.json. The model groups jackets and tops.
+LABELS = {"top": [4], "outerwear": [4], "bottom": [5, 6], "one-piece": [7],
+          "shoes": [9, 10], "accessory": [1, 3, 8, 16, 17]}
+MODEL_URL = ("https://huggingface.co/Xenova/segformer_b2_clothes/resolve/"
+             "cb6ac44e641faa309f29561c1afe08d87ef52631/onnx/model.onnx")
+MODEL_SHA = "12aee5578c95cd43706062d9a37e7359b320c147c92c437681c730a580716ef4"
+
+
+def clothes_weights():
+    directory = Path(os.environ.get("U2NET_HOME", Path.home() / ".u2net"))
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "segformer-clothes-b2.onnx"
+    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == MODEL_SHA:
+        return path
+    print("Downloading clothing segmentation model (105 MiB)...", flush=True)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+        partial = Path(tmp.name)
+    try:
+        with urllib.request.urlopen(MODEL_URL, timeout=120) as response, partial.open("wb") as out:
+            digest = hashlib.sha256()
+            while chunk := response.read(1024 * 1024):
+                digest.update(chunk)
+                out.write(chunk)
+        if digest.hexdigest() != MODEL_SHA:
+            raise ValueError("Incomplete or unexpected clothing model download.")
+        partial.replace(path)
+        return path
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def make_segmenter():
+    """Load only when a worn shot is requested. Inference stays on the desktop."""
+    session = None
+
+    def segment(photo, category):
+        import numpy as np
+        import onnxruntime as ort
+        nonlocal session
+        if session is None:
+            providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider")
+                         if p in ort.get_available_providers()]
+            session = ort.InferenceSession(str(clothes_weights()), providers=providers)
+            print("Clothing segmentation:", session.get_providers()[0], flush=True)
+        pixels = np.asarray(photo.resize((512, 512), Image.Resampling.BILINEAR), dtype=np.float32) / 255
+        pixels -= [0.485, 0.456, 0.406]
+        pixels /= [0.229, 0.224, 0.225]
+        logits = session.run(None, {session.get_inputs()[0].name: pixels.transpose(2, 0, 1)[None]})[0][0]
+        # Resize the margin between target and competing classes to preserve subpixel edges.
+        target = LABELS[category]
+        other = [i for i in range(len(logits)) if i not in target]
+        margin = logits[target].max(axis=0) - logits[other].max(axis=0)
+        margin = Image.fromarray(margin).resize(photo.size, Image.Resampling.BILINEAR)
+        alpha = np.clip(128 + np.asarray(margin) * 112, 0, 255).astype("uint8")
+        return Image.fromarray(alpha)
+    return segment
+
+
+def isolate(photo, alpha, category):
+    """Discard detached background objects. Keep a second substantial component for pairs."""
+    import numpy as np
+    from scipy import ndimage
+    mask = np.asarray(alpha)
+    regions, count = ndimage.label(mask >= 96, structure=np.ones((3, 3)))
+    sizes = np.bincount(regions.ravel())[1:]
+    if not count or sizes.max() < max(16, mask.size * .0004):
+        raise ValueError("No clothing detected. Check the category and photo type or select the item.")
+    if (mask >= 96).mean() > .995:
+        raise ValueError("No background detected. Leave a margin around the garment.")
+    order = sizes.argsort()[::-1]
+    keep = [order[0] + 1]
+    if category == "shoes" and count > 1 and sizes[order[1]] >= sizes[order[0]] * .12:
+        keep.append(order[1] + 1)
+    core = np.isin(regions, keep)
+    edge = ndimage.binary_dilation(core, iterations=2)
+    clean = Image.fromarray(np.where(edge & (mask > 12), mask, 0).astype("uint8"))
+    box = clean.getbbox()
+    margin = max(2, round(max(box[2] - box[0], box[3] - box[1]) * .03))
+    rgba = photo.convert("RGBA")
+    rgba.putalpha(clean)
+    return rgba.crop((box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin))
 
 
 # ---------- job handlers ----------
@@ -176,7 +263,23 @@ def png_bytes(img: Image.Image) -> bytes:
 
 def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
     photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
-    client.complete(job, png_bytes(trim(engines.remove(photo).convert("RGBA"))))
+    category = job.get("category", "top")
+    focus = job.get("focus")
+    box = None
+    if focus:
+        box = tuple(round(v * d) for v, d in zip(focus, photo.size * 2))
+    if job.get("shot") == "worn":
+        if engines.segment is None:
+            raise ValueError("This worker needs the clothing segmentation model.")
+        # Keep full body context for parsing, then restrict the mask to the selected area.
+        alpha = engines.segment(photo, category)
+        if box:
+            photo, alpha = photo.crop(box), alpha.crop(box)
+    else:
+        if box:
+            photo = photo.crop(box)
+        alpha = engines.remove(photo).convert("RGBA").getchannel("A")
+    client.complete(job, png_bytes(isolate(photo, alpha, category)))
 
 
 def handle_render(client: Client, job: dict, engines: Engines) -> None:
@@ -198,23 +301,24 @@ def build_handlers(engines: Engines) -> dict:
 
 
 def run_once(client: Client, engines: Engines, handlers=None) -> bool:
-    """Do one job if there is one. Returns False when the queue is empty. Raises OSError if the server is unreachable."""
+    """Do one job if there is one. Returns False when the queue is empty. Raises ServerUnavailable if the server is unreachable."""
     handlers = handlers or build_handlers(engines)
     job = client.claim(list(handlers))
     if job is None:
         return False
+    print(f"job {job['id']} ({job['kind']}) starting", flush=True)
     started = time.time()
     try:
         handlers[job["kind"]](client, job, engines)
         print(f"job {job['id']} ({job['kind']}) done in {time.time() - started:.1f}s", flush=True)
-    except OSError:
+    except ServerUnavailable:
         raise
     except Exception as e:  # report and carry on with the next job
         print(f"job {job['id']} ({job['kind']}) failed: {e}", flush=True)
         try:
             client.fail(job, str(e))
-        except Exception:
-            pass
+        except Exception as report_error:
+            print(f"Could not report failure: {report_error}", flush=True)
     return True
 
 
@@ -235,7 +339,7 @@ def main():
     client = Client(a.server)
     preload_cuda()
     print("Loading background removal model (first run downloads it)...", flush=True)
-    engines = Engines(remove=make_remover(a.model))
+    engines = Engines(remove=make_remover(a.model), segment=make_segmenter())
     if a.tryon == "fake":
         engines.tryon = fake_tryon
     elif a.tryon == "auto":
@@ -246,8 +350,8 @@ def main():
             try:
                 print("Loading try-on model...", flush=True)
                 engines.tryon = make_tryon(weights, a.steps)
-            except ImportError as e:
-                print(f"Try-on package missing ({e}): only background removal. Run setup-tryon.bat.", flush=True)
+            except Exception as e:
+                print(f"Try-on unavailable ({e}): only background removal. Run setup-tryon.bat.", flush=True)
     print(f"Worker ready ({'cutouts and try-on' if engines.tryon else 'cutouts only'}), watching {a.server}. Ctrl+C to stop.", flush=True)
     delay = a.interval
     try:
@@ -255,7 +359,7 @@ def main():
             try:
                 busy = run_once(client, engines)
                 delay = a.interval
-            except OSError as e:
+            except ServerUnavailable as e:
                 print(f"Cannot reach the server ({e}). Retrying in {delay:.0f}s.", flush=True)
                 busy = False
                 delay = min(delay * 2, 60)
