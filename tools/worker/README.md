@@ -14,11 +14,41 @@ It removes the background from new clothing photos and, if you add the try-on mo
    "analysis, cutouts and try-on" when it is active. If you already ran the try-on test kit, `run.bat` finds its
    `..\tryon-test\weights` folder and you can skip the weights download.
 
+## Local AI flat lays
+
+1. Update the server first. Stop the worker and copy this entire folder, including
+   `reconstruct.py`. Complete `setup.bat` if you have not set up the base worker.
+2. On an NVIDIA desktop with CUDA and bfloat16 support, run `setup-reconstruction.bat`
+   once. This installs PyTorch and Diffusers in a separate `.venv-reconstruct` and
+   downloads [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)
+   into the Hugging Face cache. Allow tens of GB of free disk space and enough system RAM
+   for CPU offloading. The installer loads the weights and checks CUDA before enabling it.
+3. Start `run.bat`. Look for **Flat lays: FLUX.2 Klein 4B** in the log and **AI flat lays online**
+   in the app. If multiple workers share the queue, enable reconstruction on each one
+   handling photos. Any analysis worker can claim a photo.
+4. Upload one garment first. In **Review photos**, check the AI silhouette, logos, pattern
+   and color against the original. Use **Original** if details changed. Photos stay on the
+   local worker and Wardrobe server. The editor uses cached weights and local pipes.
+
+The worker processes garments sequentially, including for manual cutouts and retries.
+It supplies the isolated item on white to the editor, requests a category-specific
+front view and diffuse lighting, checks the output with SegFormer for a person and
+uses rembg to make a new mask. The person check is heuristic. Shoes and accessories
+skip generation. A failed edit logs the reason and keeps the original available.
+
+- `run.bat --reconstruct low --tryon off --device cpu` reserves the GPU for the editor,
+  offloading individual layers to RAM. It is slower. In auto mode the worker selects
+  sequential offload below 13 GiB of free GPU memory. Smaller GPUs may still run out of memory.
+- `run.bat --reconstruct on` forces model-level offload and exits if the model cannot load.
+- `run.bat --reconstruct off` runs the standard worker without the editor.
+- If setup fails, check driver support, free space and access to Hugging Face, then rerun
+  the installer. To retry an existing garment use **Clothes** → **Retry cutout + flat lay**.
+
 ## Updating and troubleshooting
 
 Stop the worker, copy the complete `tools/worker` directory from the server branch, including `analysis_engine.py`, and rerun `setup.bat`. Keep `server.txt`, the existing model cache and any try-on weights. Older workers cannot claim automatic analysis jobs. Use `run.bat --tryon off` for analysis and cutouts without FASHN.
 
-All scripts call `.venv\Scripts\python.exe` directly. Python packages are installed inside that environment. The NVIDIA driver belongs to Windows. Model files are stored separately and survive environment recreation. The worker prints its interpreter path, actual ONNX provider, job ID, model stage, detected items and duration.
+The base worker uses `.venv\Scripts\python.exe`. The optional editor uses its own `.venv-reconstruct`. Both isolate their Python packages. The NVIDIA driver belongs to Windows. Model files are stored separately and survive environment recreation. The worker prints its interpreter path, actual ONNX provider, job ID, model stage, detected items and duration.
 
 - **SegFormer B2 Clothes** detects body parts and garment masks using the [ONNX conversion](https://huggingface.co/Xenova/segformer_b2_clothes). The first analysis downloads about 105 MiB.
 - **IS-Net** via rembg removes the background on flat lays. Separate visible objects become separate proposals. Two trouser legs and pairs of shoes on a person are grouped when their geometry matches.

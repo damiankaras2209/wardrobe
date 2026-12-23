@@ -347,7 +347,7 @@ function fillSelect(sel, values, current, names, placeholder) {
   sel.replaceChildren(...opts);
 }
 function cutLabel(item) {
-  return { pending: "Queued", running: "Cutting out…", failed: "Cutout failed · Edit" }[item.cutout_status] || "";
+  return { pending: "Queued", running: "Preparing…", failed: "Cutout failed · Edit" }[item.cutout_status] || "";
 }
 
 const source = $("#source");
@@ -411,10 +411,11 @@ function showCutStatus(item) {
   }
   const text = !item ? "" : {
     pending: "Background removal is waiting for the desktop worker.",
-    running: "Background is being removed…",
+    running: "Preparing garment on the worker…",
     failed: "Background removal failed: " + item.cutout_error,
   }[item.cutout_status] || "";
   note.hidden = !text; note.textContent = text;
+  retry.textContent = item?.flatlay_url ? "Regenerate flat lay and cutout" : "Retry cutout + flat lay";
   retry.hidden = !item || !["failed", "done", "none"].includes(item.cutout_status);
   updateShotHelp();
 }

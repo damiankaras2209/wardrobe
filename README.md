@@ -48,19 +48,29 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 The worker bar refreshes every 2.5 seconds. ETA is approximate, based on a single worker, and excludes idle polling and first-time downloads.
 Keep overlapping garments separate where possible. The models cannot reconstruct covered fabric or reliably distinguish every layer. Each import is limited to 12 proposals. For previously saved photos, use **Retry cutout** for the selected category or upload again to split into multiple items.
 
-## Product photos
+## AI product photos
 
-In **Review photos** or by editing a saved item in **Clothes**, select **Compare & export**.
-Compare the same framing side by side. **Studio** gently evens out wrinkle shadows,
-**Pressed** gives a stronger effect, and **Original** restores the untouched cutout.
-Select **Use finish**, then save the form to keep your choice. New clothing defaults
-to Studio. Existing items, shoes and accessories start on Original.
+Update the server and the complete [Windows worker](tools/worker/README.md) together.
+After the base worker setup, run `setup-reconstruction.bat` once on a compatible NVIDIA
+desktop. Start `run.bat` and check for **AI flat lays online**. This optional model
+runs on the worker. The server alone cannot generate a flat lay.
 
-Download a centered **1200 × 1500** PNG on white with a soft shadow, or a transparent
-PNG at cutout resolution. The server renders these locally on demand. Switching finishes
-requires no worker job or new model and leaves the source used for virtual try-on intact.
-Smoothing adjusts shading only. Check patterns and pleats before saving. For crossed
-sleeves or deep folds, lay the garment flat and retake the photo.
+For each top, bottom, one-piece or outerwear item the worker uses the original cutout
+as a visual reference for FLUX.2 Klein 4B. It requests a straight, evenly lit flat lay
+and extracts a new transparent silhouette from that image. Shoes and accessories retain
+their original cutouts. A failed edit leaves the original available for approval.
+Each garment adds a generation step, so the first batch estimate may be low.
+
+In **Review photos**, choose **Compare & export** to check **AI flat lay** against
+**Original**, then use **Use finish** and **Save selected**. The model guesses hidden
+details and may change proportions, patterns, lettering or color. Both versions remain
+available under **Clothes**. For an older item, open it and choose **Retry cutout + flat lay**.
+Regenerating replaces the previous generated version on success. Virtual try-on continues
+to use the original source. Existing Studio and Pressed selections remain available
+on previously edited items.
+
+Export a centered **1200 × 1500** PNG on white with a soft shadow or a transparent
+PNG at cutout resolution. The server frames the chosen version without running diffusion.
 
 ## Development
 

@@ -141,6 +141,7 @@ button:hover:not(:disabled){filter:brightness(.93)}
 #catalog h2{margin:0;font-size:20px}
 .comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px auto;width:min(100%,85vh)}
 .comparison figure{position:relative;margin:0;background:white;overflow:hidden;border-radius:12px}
+.comparison figure[hidden]+figure{grid-column:1/-1;width:min(100%,42vh);justify-self:center}
 .comparison figcaption{position:absolute;top:7px;left:8px;font-size:13px;font-weight:600;background:#ffffffec;padding:3px 7px;border-radius:6px}
 .comparison img{display:block;width:100%;aspect-ratio:4/5;object-fit:contain}
 #catalog-choice{max-width:380px;margin:auto}

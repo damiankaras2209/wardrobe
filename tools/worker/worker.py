@@ -35,6 +35,7 @@ class ServerUnavailable(OSError):
 class Client:
     def __init__(self, base: str):
         self.base = base.rstrip("/")
+        self.flatlays = False
 
     def _request(self, method, path, data=None, headers=None, timeout=120):
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers or {})
@@ -49,7 +50,8 @@ class Client:
             raise ServerUnavailable(str(e)) from e
 
     def claim(self, kinds):
-        status, body = self._request("POST", "/api/worker/claim?selection=1&kinds=" + ",".join(kinds), timeout=30)
+        query = "/api/worker/claim?selection=1&flatlays=" + str(int(self.flatlays))
+        status, body = self._request("POST", query + "&kinds=" + ",".join(kinds), timeout=30)
         if status == 204:
             return None
         if status != 200:
@@ -80,7 +82,8 @@ class Client:
         self.upload(job, {"result": png})
 
     def heartbeat(self, kinds, job, elapsed=None):
-        data = {"kinds": list(kinds), "kind": job["kind"], "elapsed": elapsed}
+        data = {"kinds": list(kinds), "kind": job["kind"], "elapsed": elapsed,
+                "id": job["id"], "lease": job.get("lease"), "flatlays": self.flatlays}
         try:
             self._request("POST", "/api/worker/heartbeat", json.dumps(data).encode(),
                           {"Content-Type": "application/json"}, timeout=5)
@@ -159,6 +162,7 @@ class Engines:
     analyze: Optional[Callable] = None
     model: str = "rembg"
     renderer: str = "FASHN VTON"
+    reconstruct: Optional[Callable] = None
 
 
 _DLL_HANDLES = []
@@ -326,11 +330,34 @@ def make_analyzer():
 def handle_analysis(client, job, engines):
     photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
     parts = engines.analyze(photo, engines, job)
-    files = {"manifest": json.dumps([meta for meta, _ in parts]).encode()}
+    files = {}
     for index, (meta, image) in enumerate(parts):
         files[f"part{index}"] = png_bytes(image)
+        add_flatlay(engines, job, image, meta["category"], files, f"flat{index}")
         print(f"job {job['id']} | {index+1}/{len(parts)} | {meta['name']} | {meta['season']}", flush=True)
+    files["manifest"] = json.dumps([meta for meta, _ in parts]).encode()
     client.upload(job, files)
+
+
+def add_flatlay(engines, job, cut, category, files, key):
+    if not engines.reconstruct or category not in ("top", "outerwear", "bottom", "one-piece"):
+        return
+    try:
+        print(f"job {job['id']} | FLUX.2 Klein 4B | {key} | {category} | reconstruct + relight", flush=True)
+        generated = engines.reconstruct(cut, category).convert("RGB")
+        if engines.segment:
+            print(f"job {job['id']} | SegFormer B2 Clothes | checking generated image", flush=True)
+            if analysis_module().human(engines.segment(generated).argmax(axis=0)):
+                raise ValueError("Possible person in generated photo")
+        print(f"job {job['id']} | {engines.model} | mask reconstructed garment", flush=True)
+        mask = engines.remove(generated).convert("RGBA").getchannel("A")
+        result = isolate(generated, mask, category)
+        if min(result.size) < min(generated.size) * .1:
+            raise ValueError("Reconstructed garment too small")
+        files[key] = png_bytes(result)
+    except Exception as exc:
+        print(f"job {job['id']} | {key} reconstruction failed, retaining original: {exc}", flush=True)
+        files[key + "_failed"] = b"1"
 
 
 def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
@@ -363,7 +390,13 @@ def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
             photo = photo.crop(box)
         print(f"job {job['id']} | {engines.model} | foreground", flush=True)
         alpha = engines.remove(photo).convert("RGBA").getchannel("A")
-    client.complete(job, png_bytes(isolate(photo, alpha, category)))
+    cut = isolate(photo, alpha, category)
+    files = {}
+    add_flatlay(engines, job, cut, category, files, "flat")
+    if files:
+        client.upload(job, dict(files, result=png_bytes(cut)))
+    else:
+        client.complete(job, png_bytes(cut))
 
 
 def handle_render(client: Client, job: dict, engines: Engines) -> None:
@@ -390,6 +423,8 @@ def build_handlers(engines: Engines) -> dict:
 def run_once(client: Client, engines: Engines, handlers=None) -> bool:
     """Do one job if there is one. Returns False when the queue is empty. Raises ServerUnavailable if the server is unreachable."""
     handlers = handlers or build_handlers(engines)
+    if isinstance(client, Client):
+        client.flatlays = engines.reconstruct is not None
     job = client.claim(list(handlers))
     if job is None:
         return False
@@ -433,6 +468,8 @@ def main():
     ap.add_argument("--tryon-weights", help="folder with model.safetensors (default: ./weights or ../tryon-test/weights)")
     ap.add_argument("--steps", type=int, default=30, help="try-on diffusion steps (20 fast, 50 quality)")
     ap.add_argument("--interval", type=float, default=5, help="seconds between checks when idle")
+    ap.add_argument("--reconstruct", choices=["auto", "on", "low", "off"], default="auto",
+                    help="Local FLUX.2 Klein reference editing. Low uses sequential CPU offload.")
     a = ap.parse_args()
     if not a.server:
         sys.exit("Give the server address with --server http://host:port")
@@ -443,6 +480,20 @@ def main():
     print("Loading background removal model (first run downloads it)...", flush=True)
     engines = Engines(remove=make_remover(a.model, execution), segment=make_segmenter(execution),
                       analyze=make_analyzer(), model=a.model)
+    if a.reconstruct != "off":
+        if __package__:
+            from . import reconstruct
+        else:
+            import reconstruct
+        if a.reconstruct != "auto" or (reconstruct.ENV / "ready").exists():
+            print("Loading FLUX.2 Klein 4B for local garment reconstruction...", flush=True)
+            try:
+                engines.reconstruct = reconstruct.LocalEditor(a.reconstruct)
+            except Exception as exc:
+                if a.reconstruct != "auto":
+                    sys.exit(f"Reconstruction unavailable: {exc}")
+                print(f"Reconstruction unavailable: {exc}", flush=True)
+    print("Flat lays:", "FLUX.2 Klein 4B" if engines.reconstruct else "off (setup-reconstruction.bat)", flush=True)
     if a.tryon == "fake":
         engines.tryon = fake_tryon
         engines.renderer = "test compositor"

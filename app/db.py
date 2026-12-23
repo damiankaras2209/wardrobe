@@ -128,6 +128,12 @@ MIGRATIONS = [
     """,
     # Existing wardrobes retain the exact look chosen before catalog editing.
     "ALTER TABLE items ADD COLUMN finish TEXT NOT NULL DEFAULT 'original';",
+    """
+    ALTER TABLE items ADD COLUMN flatlay TEXT;
+    ALTER TABLE items ADD COLUMN reconstruction_failed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE imports ADD COLUMN last_ping REAL;
+    ALTER TABLE jobs ADD COLUMN last_ping REAL;
+    """,
 ]
 
 

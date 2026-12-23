@@ -11,10 +11,11 @@ function workerStatus(s) {
     const eta = s.eta_seconds;
     const estimate = !s.pending && !s.running ? "Idle" : eta == null ? "ETA unavailable"
       : eta >= 60 ? `~${Math.ceil(eta / 60)} min` : `~${Math.max(1, eta)} s`;
-    const types = { analyze: "Analyzing", cutout: "Cutting out", render: "Rendering" };
+    const types = { analyze: "Analyzing", cutout: "Preparing", render: "Rendering" };
     const work = [...new Set(s.active.map(kind => types[kind]))].join(", ");
     text = [s.worker_online ? "Worker online" : "Worker offline", work, `${s.running} active`,
       `${s.pending} queued`, estimate].filter(Boolean).join(" · ");
+    if (s.flatlays_online) text += " · AI flat lays online";
     if (s.needs_render_worker) text += " · Try-on worker needed";
     if (s.needs_selection_worker) text += " · Updated worker needed";
   }

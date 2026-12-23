@@ -31,7 +31,7 @@ def test_finish_survives_review_and_can_be_reversed_without_worker(base):
     client = worker.Client(base)
     assert worker.run_once(client, worker.Engines(analyze=proposals))
     part = call(base, "GET", root + "/imports")[1][0]["parts"][0]
-    assert part["finish"] == "studio"
+    assert part["finish"] == "original"
 
     def image_url(item, variant):
         _, _, pid, bucket, name = item["cutout_url"].split("/")

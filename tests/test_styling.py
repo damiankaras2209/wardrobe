@@ -110,6 +110,7 @@ def test_add_select_and_refresh(base):
 
 def test_review_drafts_and_worker_status(base):
     from .test_imports import proposals
+    from .test_reconstruction import fake_edit
     from .helpers import drain
     from tools.worker import worker
 
@@ -130,7 +131,7 @@ def test_review_drafts_and_worker_status(base):
             "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
         page.wait_for_selector(".batch[data-status=pending]")
         page.click("#review-close")
-        assert worker.run_once(worker.Client(base), worker.Engines(analyze=proposals))
+        assert worker.run_once(worker.Client(base), worker.Engines(analyze=proposals, reconstruct=fake_edit, remove=worker.threshold_remover))
         page.reload()
         page.click("#review-open")
         page.wait_for_selector(".approve")
@@ -138,11 +139,14 @@ def test_review_drafts_and_worker_status(base):
         assert page.locator(".proposal").count() == 2
         assert page.evaluate("document.querySelector('#review').scrollWidth <= document.querySelector('#review').clientWidth")
         assert page.locator(".proposal [name=color]").first.input_value() == "Blue"
-        assert page.locator(".proposal [name=finish]").first.input_value() == "studio"
+        assert page.locator(".proposal [name=finish]").first.input_value() == "flatlay"
         page.locator(".proposal .compare-button").first.click()
-        page.click('#catalog-choice [value="pressed"]')
+        page.click('#catalog-choice [value="original"]')
+        assert page.get_attribute("#transparent-download", "href") != page.locator(".proposal img").first.get_attribute("src")
+        page.click('#catalog-choice [value="flatlay"]')
         page.wait_for_function('document.querySelector("#after-photo").naturalWidth === 1200')
-        assert "/pressed/transparent/" in page.get_attribute("#transparent-download", "href")
+        assert page.get_attribute("#transparent-download", "href") == page.locator(".proposal img").first.get_attribute("src")
+        assert page.get_attribute("#before-photo", "src") != page.get_attribute("#after-photo", "src")
         page.click("#apply-finish")
         page.locator(".proposal [name=name]").first.fill("My shirt")
         page.locator(".proposal [name=use]").last.uncheck()
@@ -151,7 +155,7 @@ def test_review_drafts_and_worker_status(base):
         page.wait_for_selector("#review", state="hidden")
         saved = call(base, "GET", f"/api/profiles/{pid}/items")[1]
         assert len(saved) == 1 and saved[0]["name"] == "My shirt"
-        assert saved[0]["finish"] == "pressed"
+        assert saved[0]["finish"] == "flatlay" and saved[0]["flatlay_url"]
         assert saved[0]["cutout_url"] and saved[0]["season"] == "summer"
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")

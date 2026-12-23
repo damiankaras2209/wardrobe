@@ -59,6 +59,8 @@ def item_out(r) -> dict:
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
         "finish": r["finish"],
+        "flatlay_url": url(r["profile_id"], "items", r["flatlay"]),
+        "reconstruction_failed": bool(r["reconstruction_failed"]),
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
         "focus": json.loads(r["focus"]) if r["focus"] else None,
         "cutout_status": r["cutout_status"] or ("done" if r["cutout"] else "none"),
@@ -174,7 +176,7 @@ async def delete_profile(request):
 
 # ---------- items ----------
 
-def validated_fields(src: dict, partial: bool = False) -> dict:
+def validated_fields(src: dict, partial: bool = False, has_flatlay: bool = False) -> dict:
     out = {}
     if not partial or "name" in src:
         out["name"] = clean(src.get("name"), 120)
@@ -209,8 +211,8 @@ def validated_fields(src: dict, partial: bool = False) -> dict:
     if not partial or "finish" in src:
         finish = src.get("finish")
         if finish is None and not partial:
-            finish = "original" if out["category"] in ("shoes", "accessory") else "studio"
-        if finish not in FINISHES:
+            finish = "flatlay" if has_flatlay else "original"
+        if finish not in FINISHES and not (finish == "flatlay" and has_flatlay):
             raise HTTPException(400, "Unknown photo finish.")
         out["finish"] = finish
     if not partial or "color" in src:
@@ -280,11 +282,12 @@ def invalidate_renders(conn, iid):
 
 async def update_item(request):
     iid = int(request.path_params["iid"])
-    fields = validated_fields(await read_json(request), partial=True)
+    body = await read_json(request)
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
         old = get_item(conn, iid)
+        fields = validated_fields(body, partial=True, has_flatlay=bool(old["flatlay"]))
         redo = any(k in fields and fields[k] != old[k] for k in ("category", "shot"))
         # Browsers serialize 0.0 as 0 when saving unchanged crop coordinates.
         if "focus" in fields:
@@ -293,14 +296,14 @@ async def update_item(request):
             # Supersede any in-flight result for the previous selection.
             conn.execute("DELETE FROM jobs WHERE item_id = ? AND kind = 'cutout'", (iid,))
             conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (iid,))
-            fields["cutout"] = None
+            fields.update(cutout=None, flatlay=None, reconstruction_failed=0, finish="original")
             invalidate_renders(conn, iid)
         if fields:
             sets = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE items SET {sets} WHERE id = ?", [*fields.values(), iid])
             conn.commit()
         if redo:
-            remove_files(old["profile_id"], "items", old["cutout"])
+            remove_files(old["profile_id"], "items", old["cutout"], old["flatlay"])
         return JSONResponse(item_out(get_item(conn, iid)))
     finally:
         conn.close()
@@ -315,7 +318,7 @@ async def delete_item(request):
         conn.commit()
     finally:
         conn.close()
-    remove_files(row["profile_id"], "items", row["photo"], row["thumb"], row["cutout"])
+    remove_files(row["profile_id"], "items", row["photo"], row["thumb"], row["cutout"], row["flatlay"])
     return Response(status_code=204)
 
 
@@ -344,6 +347,7 @@ def import_out(row):
     pid = row["profile_id"]
     parts = json.loads(row["parts"])
     for part in parts:
+        part["flatlay_url"] = url(pid, "imports", part.pop("flatlay", None))
         part["cutout_url"] = url(pid, "imports", part.pop("file"))
     return {"id": row["id"], "status": row["status"], "error": row["error"],
             "photo_url": url(pid, "imports", row["photo"]), "parts": parts}
@@ -351,7 +355,7 @@ def import_out(row):
 
 def remove_import_files(row):
     remove_files(row["profile_id"], "imports", row["photo"], row["thumb"],
-                 *(part["file"] for part in json.loads(row["parts"])))
+                 *(part.get(key) for part in json.loads(row["parts"]) for key in ("file", "flatlay")))
 
 
 async def imports(request):
@@ -381,14 +385,14 @@ async def imports(request):
 
 
 def claim_import(conn, stale):
-    row = conn.execute("SELECT * FROM imports WHERE status='pending' OR (status='running' AND claimed_at < ?) "
+    row = conn.execute("SELECT * FROM imports WHERE status='pending' OR (status='running' AND COALESCE(last_ping,claimed_at) < ?) "
                        "ORDER BY id LIMIT 1", (stale,)).fetchone()
     if not row:
         return None
     lease = time.time()
-    conn.execute("UPDATE imports SET status='running', claimed_at=? WHERE id=?", (lease, row["id"]))
+    conn.execute("UPDATE imports SET status='running', last_ping=NULL, claimed_at=? WHERE id=?", (lease, row["id"]))
     path = f"/api/worker/imports/{row['id']}"
-    return {"kind": "analyze", "id": row["id"], "photo_url": url(row["profile_id"], "imports", row["photo"]),
+    return {"kind": "analyze", "lease": lease, "id": row["id"], "photo_url": url(row["profile_id"], "imports", row["photo"]),
             "complete_url": f"{path}/complete?lease={lease}", "fail_url": f"{path}/fail?lease={lease}"}
 
 
@@ -408,7 +412,7 @@ async def import_result(request):
         if request.path_params["action"] == "fail":
             message = clean((await read_json(request)).get("error"), 300) or "Analysis failed."
         else:
-            async with request.form(max_files=13) as form:
+            async with request.form(max_files=25) as form:
                 manifest = json.loads(await read_upload(form, "manifest"))
                 if not isinstance(manifest, list) or not 1 <= len(manifest) <= 12:
                     return err("Expected 1 to 12 items.")
@@ -420,11 +424,21 @@ async def import_result(request):
                     part["focus"] = json.loads(part["focus"]) if part["focus"] else [0, 0, 1, 1]
                     data = await read_upload(form, f"part{index}")
                     total += len(data)
-                    if total > 48 * 1024 * 1024:
+                    if total > 96 * 1024 * 1024:
                         return err("Cutouts too large.", 413)
                     name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(pid) / "imports")
                     created.append(name)
-                    parts.append(dict(part, file=name))
+                    flat = None
+                    if f"flat{index}" in form:
+                        data = await read_upload(form, f"flat{index}")
+                        total += len(data)
+                        if total > 96 * 1024 * 1024:
+                            return err("Cutouts too large.", 413)
+                        flat = await run_in_threadpool(save_cutout, data, db.files_dir() / str(pid) / "imports")
+                        created.append(flat)
+                        part["finish"] = "flatlay"
+                    parts.append(dict(part, file=name, flatlay=flat,
+                                      reconstruction_failed=f"flat{index}_failed" in form))
         changed = conn.execute("UPDATE imports SET status=?, error=?, parts=? WHERE id=? AND status='running' AND claimed_at=?",
                                ("failed" if message else "ready", message, json.dumps(parts), iid, row["claimed_at"]))
         if not changed.rowcount:
@@ -469,17 +483,23 @@ def review_import(pid, iid, action, selected):
                     return err("Invalid or repeated item.")
                 used.add(index)
                 part = parts[index]
-                fields = validated_fields({**raw, "focus": part["focus"], "shot": part["shot"]})
+                fields = validated_fields({**raw, "focus": part["focus"], "shot": part["shot"]},
+                                          has_flatlay=bool(part.get("flatlay")))
                 stem = uuid.uuid4().hex
                 names = [stem + ".jpg", stem + "_t.webp", stem + "_cut.png"]
                 # Each item must remain editable after deleting another from the same photo.
-                for old, new in zip([row["photo"], row["thumb"], part["file"]], names):
+                originals = [row["photo"], row["thumb"], part["file"]]
+                if part.get("flatlay"):
+                    originals.append(part["flatlay"])
+                    names.append(uuid.uuid4().hex + "_cut.png")
+                for old, new in zip(originals, names):
                     created.append(new)
                     shutil.copyfile(source / old, target / new)
                 cur = conn.execute(
-                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
-                    fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], *names))
+                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout,flatlay,reconstruction_failed) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
+                    fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], *names[:3],
+                    names[3] if len(names) == 4 else None, part.get("reconstruction_failed", False)))
                 ids.append(cur.lastrowid)
         elif action != "discard":
             return err("Unknown action.", 404)
@@ -518,9 +538,21 @@ async def heartbeat(request):
     if not isinstance(kinds, list) or not kinds or not all(isinstance(k, str) and k in KINDS for k in kinds):
         return err("Invalid worker capabilities.")
     seen(kinds)
+    if body.get("flatlays") is True:
+        WORKER_SEEN["flatlays"] = time.time()
     if "cutout" in kinds:
         WORKER_SEEN["selection"] = time.time()
     kind, seconds = body.get("kind"), body.get("elapsed")
+    # Diffusion on a batch can outlast the initial lease. Keep its identity stable.
+    if kind in ("cutout", "analyze") and kind in kinds and type(body.get("lease")) in (float, int) and type(body.get("id")) is int:
+        table = "jobs" if kind == "cutout" else "imports"
+        conn = db.connect()
+        try:
+            conn.execute(f"UPDATE {table} SET last_ping=? WHERE id=? AND claimed_at=? AND status='running'",
+                         (time.time(), body["id"], body["lease"]))
+            conn.commit()
+        finally:
+            conn.close()
     if kind in kinds and type(seconds) in (float, int) and 0 < seconds <= STALE_SECONDS:
         DURATIONS[kind] = seconds if kind not in MEASURED else .7 * DURATIONS[kind] + .3 * seconds
         MEASURED.add(kind)
@@ -556,6 +588,7 @@ async def status(request):
         conn.close()
     need_selection = bool(selection and now - WORKER_SEEN["selection"] >= ONLINE_SECONDS)
     return JSONResponse({"worker_online": now - WORKER_SEEN["t"] < ONLINE_SECONDS,
+                         "flatlays_online": now - WORKER_SEEN.get("flatlays", 0) < ONLINE_SECONDS,
                          "analysis_online": now - WORKER_SEEN.get("analyze", 0) < ONLINE_SECONDS,
                          "needs_selection_worker": need_selection,
                          "needs_render_worker": bool(renders and now - WORKER_SEEN["render"] >= ONLINE_SECONDS),
@@ -599,6 +632,8 @@ async def claim_job(request):
         return err("No supported job kinds requested.")
     selection = request.query_params.get("selection") == "1"
     seen(kinds)
+    if request.query_params.get("flatlays") == "1":
+        WORKER_SEEN["flatlays"] = time.time()
     if selection and "cutout" in kinds:
         WORKER_SEEN["selection"] = time.time()
     if "render" in kinds:
@@ -614,17 +649,17 @@ async def claim_job(request):
                 return JSONResponse(payload)
         if "cutout" in kinds:  # quick jobs first
             job = conn.execute(
-                "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND claimed_at < ?))"
+                "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND COALESCE(last_ping,claimed_at) < ?))"
                 " AND (? OR item_id IN (SELECT id FROM items WHERE shot = 'flat' AND focus IS NULL))"
                 " ORDER BY id LIMIT 1", (stale, selection)).fetchone()
             if job is not None:
                 lease = time.time()
-                conn.execute("UPDATE jobs SET status = 'running', claimed_at = ? WHERE id = ?", (lease, job["id"]))
+                conn.execute("UPDATE jobs SET status = 'running', last_ping = NULL, claimed_at = ? WHERE id = ?", (lease, job["id"]))
                 suffix = f"?lease={lease}"
                 item = conn.execute("SELECT * FROM items WHERE id = ?", (job["item_id"],)).fetchone()
                 conn.commit()
                 return JSONResponse({
-                    "id": job["id"], "kind": job["kind"], "item_id": item["id"],
+                    "id": job["id"], "kind": job["kind"], "lease": lease, "item_id": item["id"],
                     "shot": item["shot"], "category": item["category"],
                     "focus": json.loads(item["focus"]) if item["focus"] else None,
                     "photo_url": url(item["profile_id"], "items", item["photo"]),
@@ -658,6 +693,8 @@ async def complete_job(request):
     jid = int(request.path_params["jid"])
     async with request.form() as form:
         data = await read_upload(form, "result")
+        extra = await read_upload(form, "flat") if "flat" in form else None
+        failed = "flat_failed" in form
     conn = db.connect()
     try:
         job = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
@@ -666,25 +703,34 @@ async def complete_job(request):
         if not current_claim(request, job):
             raise HTTPException(409, "This job is no longer assigned to this worker.")
         item = get_item(conn, job["item_id"])
+        folder = db.files_dir() / str(item["profile_id"]) / "items"
+        name = flat = None
         try:
-            name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(item["profile_id"]) / "items")
+            name = await run_in_threadpool(save_cutout, data, folder)
+            if extra:
+                flat = await run_in_threadpool(save_cutout, extra, folder)
         except ValueError as e:
+            remove_files(item["profile_id"], "items", name)
             return err(str(e))
         changed = conn.execute(
             "UPDATE jobs SET status = 'done', error = '' WHERE id = ? AND status = 'running' AND claimed_at = ?",
             (jid, job["claimed_at"])).rowcount
         if changed:
-            conn.execute("UPDATE items SET cutout = ? WHERE id = ?", (name, item["id"]))
+            # A retry with an unavailable editor must not destroy the previous flat lay.
+            previous = get_item(conn, item["id"])
+            finish = "flatlay" if flat else previous["finish"]
+            conn.execute("UPDATE items SET cutout=?, flatlay=?, reconstruction_failed=?, finish=? WHERE id=?",
+                         (name, flat or previous["flatlay"], failed, finish, item["id"]))
             if item["shot"] == "flat" or item["focus"]:
                 invalidate_renders(conn, item["id"])
         conn.commit()
     finally:
         conn.close()
     if not changed:
-        remove_files(item["profile_id"], "items", name)
+        remove_files(item["profile_id"], "items", name, flat)
         raise HTTPException(409, "This selection changed during processing.")
     else:
-        remove_files(item["profile_id"], "items", item["cutout"])  # the replaced one, if any
+        remove_files(item["profile_id"], "items", item["cutout"], item["flatlay"] if flat else None)
     return JSONResponse({"ok": True})
 
 
