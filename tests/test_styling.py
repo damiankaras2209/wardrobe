@@ -231,7 +231,7 @@ def test_hangers_and_look_ignore_transparent_padding(base):
             boxes = [page.locator(f'#composition [data-category="{c}"]:visible').bounding_box()
                      for c in ("top", "bottom", "shoes")]
             top, bottom, shoes = boxes
-            assert top["y"] < bottom["y"] < top["y"] + top["height"]
+            assert 2 < bottom["y"] - top["y"] - top["height"] < 6
             assert 0 < shoes["y"] - bottom["y"] - bottom["height"] < 6
             assert shoes["width"] < 1.3 * bottom["width"]
             assert abs(top["x"] + top["width"]/2 - bottom["x"] - bottom["width"]/2) < 1

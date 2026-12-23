@@ -122,16 +122,14 @@ function arrangeLook(parts) {
   const waist = lower ? Math.min(108, Math.max(75, lower.w*lower.shape.band)) : 97;
   fit(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
   fit(shoes, waist*1.14, 50);
-  // Overlap only cutouts. A raw photo's rectangular background would hide the next piece.
-  const join = upper && lower && !upper.img.classList.contains("raw") && !lower.img.classList.contains("raw")
-    ? Math.min(11, lower.h*.08) : 0;
-  const height = (upper?.h || 0) + (lower?.h || 0) - join + (shoes ? shoes.h+4 : 0);
+  const waistGap = upper && lower ? 6 : 0;
+  const height = (upper?.h || 0) + (lower?.h || 0) + waistGap + (shoes ? shoes.h+4 : 0);
   const factor = Math.min(1, 382/height);
   for (const p of [upper, lower, shoes]) {
     if (p) { p.w *= factor; p.h *= factor; }
   }
   let y = (400-height*factor)/2;
-  if (upper) { place(upper, center, y, 3); y += upper.h-join*factor; }
+  if (upper) { place(upper, center, y, 3); y += upper.h + waistGap * factor; }
   if (lower) { place(lower, center + (.5-lower.shape.bandCenter)*lower.w, y, 2); y += lower.h; }
   if (shoes) place(shoes, center, y+4*factor, 1);
   if (!extras.length) return;
