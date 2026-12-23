@@ -186,6 +186,17 @@ def test_review_drafts_and_worker_status(base):
         assert len(saved) == 1 and saved[0]["name"] == "My shirt"
         assert saved[0]["finish"] == "flatlay" and saved[0]["flatlay_url"]
         assert saved[0]["cutout_url"] and saved[0]["season"] == "summer"
+        page.click('[data-view="clothes"]')
+        page.click("#grid button")
+        page.select_option("#fields [name=garment_type]", "skirt")
+        assert page.input_value("#fields [name=category]") == "bottom"
+        page.select_option("#fields [name=garment_length]", "midi")
+        page.fill("#fields [name=length_cm]", "78")
+        page.click("#cut-retry")
+        page.wait_for_selector("#item-dlg", state="hidden")
+        job = worker.Client(base).claim(["cutout"])
+        assert job["garment_type"] == "skirt" and job["garment_length"] == "midi"
+        assert job["length_cm"] == 78 and job["reference_url"] == saved[0]["cutout_url"]
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")
 
@@ -235,6 +246,20 @@ def test_hangers_and_look_ignore_transparent_padding(base):
             assert 0 < shoes["y"] - bottom["y"] - bottom["height"] < 6
             assert shoes["width"] < 1.3 * bottom["width"]
             assert abs(top["x"] + top["width"]/2 - bottom["x"] - bottom["width"]/2) < 1
+        def dimensions(length, cm=None):
+            page.evaluate("""([hem,cm]) => {
+                const b = selection().find(i => i.category === 'bottom');
+                Object.assign(b, {garment_type:'skirt',garment_length:hem,length_cm:cm});
+                showLook();
+            }""", [length, cm])
+            return [page.locator(f'#composition [data-category="{c}"]:visible').bounding_box()
+                    for c in ("bottom", "shoes")]
+        mini, shoe1 = dimensions("mini")
+        maxi, shoe2 = dimensions("maxi")
+        measured, _ = dimensions("mini", 84)
+        assert maxi["height"] > 2 * mini["height"]
+        assert measured["height"] == pytest.approx(2*mini["height"], abs=1)
+        assert shoe1["y"] == pytest.approx(shoe2["y"], abs=2)
         page.click("#composition [data-category=top] img")
         assert_footer(page, "#zoom")
         browser.close()

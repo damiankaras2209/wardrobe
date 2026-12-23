@@ -195,3 +195,8 @@ img[role=button]:focus-visible{outline:2px solid #3777ae;outline-offset:-2px}
 .zoom-tools{display:flex;justify-content:center;gap:6px;padding-top:8px}
 .zoom-tools button{min-width:42px}
 #actual{min-width:76px}
+
+.garment-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:6px 12px}
+.garment-details label{min-width:0;margin:0}
+.garment-details .hint{grid-column:1/-1;font-size:12px;margin:0 0 6px}
+.garment-details input,.garment-details select{height:40px}

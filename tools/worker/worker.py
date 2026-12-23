@@ -379,36 +379,125 @@ def handle_analysis(client, job, engines):
     files = {}
     for index, (meta, image) in enumerate(parts):
         files[f"part{index}"] = png_bytes(image)
-        add_flatlay(engines, job, image, meta["category"], files, f"flat{index}")
+        add_flatlay(engines, job, image, meta["category"], files, f"flat{index}", meta, photo)
         print(f"job {job['id']} | {index+1}/{len(parts)} | {meta['name']} | {meta['season']}", flush=True)
     files["manifest"] = json.dumps([meta for meta, _ in parts]).encode()
     client.upload(job, files)
 
 
-def add_flatlay(engines, job, cut, category, files, key):
-    if not engines.reconstruct or category not in ("top", "outerwear", "bottom", "one-piece"):
+def identify(editor, cut, schema, context=None):
+    info = editor.describe(cut, schema, context)
+    kind = info.get("garment_type")
+    if info.get("confident") is not True or kind not in schema["types"]:
+        raise ValueError("Uncertain garment type")
+    edge = {"skirt": "waistband", "dress": "bodice"}.get(kind)
+    if edge and info.get("upper_edge") != edge:
+        raise ValueError(f"Cannot confirm {edge} for {kind}")
+    category, lengths = schema["types"][kind]
+    length = info.get("garment_length")
+    pattern = info.get("pattern")
+    return dict(category=category, garment_type=kind, garment_length=length if length in lengths else "",
+                pattern=pattern if pattern in schema["patterns"] else "")
+
+
+def verify_flatlay(source, result, expected, actual, worn):
+    import numpy as np
+    from skimage.color import rgb2lab
+
+    for key in ("garment_type", "garment_length", "pattern"):
+        if expected.get(key) and expected[key] != actual[key]:
+            raise ValueError(f"{key}: expected {expected[key]}, got {actual[key] or 'unknown'}")
+
+    def color_and_ratio(cut):
+        pixels = np.asarray(cut)
+        mask = pixels[:, :, 3] >= 128
+        y, x = np.where(mask)
+        rgb = pixels[mask, :3]
+        lab = rgb2lab(rgb[::max(1, len(rgb)//3000)])
+        return np.median(lab, axis=0), (np.ptp(y)+1)/(np.ptp(x)+1)
+
+    color, ratio = color_and_ratio(source)
+    rendered, new_ratio = color_and_ratio(result)
+    if np.linalg.norm(color-rendered) > 28:
+        raise ValueError("Fabric color changed")
+    # Sleeve positions and body poses change width. Compare aspect only on laid-out lower garments.
+    if not worn and expected["category"] == "bottom" and not .72 <= new_ratio/ratio <= 1.38:
+        raise ValueError("Garment proportions changed")
+
+
+def add_flatlay(engines, job, cut, category, files, key, meta=None, photo=None):
+    editor = engines.reconstruct
+    if not editor or category not in ("top", "outerwear", "bottom", "one-piece"):
         return
-    try:
-        print(f"job {job['id']} | FLUX.2 Klein 4B | {key} | {category} | reconstruct + relight", flush=True)
-        generated = engines.reconstruct(cut, category).convert("RGB")
-        if engines.segment:
-            print(f"job {job['id']} | SegFormer B2 Clothes | checking generated image", flush=True)
-            if analysis_module().human(engines.segment(generated).argmax(axis=0)):
-                raise ValueError("Possible person in generated photo")
-        print(f"job {job['id']} | {engines.model} | mask reconstructed garment", flush=True)
-        mask = engines.remove(generated).convert("RGBA").getchannel("A")
-        result = isolate(generated, mask, category)
-        if min(result.size) < min(generated.size) * .1:
-            raise ValueError("Reconstructed garment too small")
-        files[key] = png_bytes(result)
-    except Exception as exc:
-        print(f"job {job['id']} | {key} reconstruction failed, retaining original: {exc}", flush=True)
-        files[key + "_failed"] = b"1"
+    checked = hasattr(editor, "describe")
+    details = {}
+    if checked:
+        try:
+            print(f"job {job['id']} | Qwen3-VL 2B | identify {key}", flush=True)
+            schema = job["garments"]
+            if meta is not None:
+                details = identify(editor, cut, schema, photo)
+                meta.update(details)
+                category = details["category"]
+                meta["name"] = " ".join(filter(None, [meta["color"], details["garment_length"], details["garment_type"]]))
+            else:
+                # A corrected type is authoritative, even if the source classifier disagreed.
+                if not job.get("garment_type") or not job.get("garment_length"):
+                    try:
+                        guess = identify(editor, cut, schema, photo)
+                    except ValueError:
+                        if not job.get("garment_type"):
+                            raise
+                    else:
+                        if guess["category"] == category and job.get("garment_type") in ("", None, guess["garment_type"]):
+                            details = guess
+                        elif not job.get("garment_type"):
+                            raise ValueError("Check category and choose the garment type")
+                details.update({k: job[k] for k in ("category", "garment_type", "garment_length", "pattern", "length_cm")
+                                if job.get(k)})
+                files["details"] = json.dumps(details).encode()
+            if details.get("garment_type") in ("skirt", "dress") and not details.get("garment_length"):
+                raise ValueError("Choose a hem length before reconstruction")
+        except Exception as exc:
+            print(f"job {job['id']} | keeping original for review: {exc}", flush=True)
+            files[key + "_failed"] = b"1"
+            return
+    for attempt in range(2 if checked else 1):
+        try:
+            print(f"job {job['id']} | FLUX.2 Klein 4B | {key} | {details or category} | attempt {attempt+1}", flush=True)
+            generated = (editor(cut, category, details, bool(attempt)) if checked else editor(cut, category)).convert("RGB")
+            if engines.segment:
+                print(f"job {job['id']} | SegFormer B2 Clothes | checking generated image", flush=True)
+                if analysis_module().human(engines.segment(generated).argmax(axis=0)):
+                    raise ValueError("Possible person in generated photo")
+            print(f"job {job['id']} | {engines.model} | mask reconstructed garment", flush=True)
+            mask = engines.remove(generated).convert("RGBA").getchannel("A")
+            result = isolate(generated, mask, category)
+            if min(result.size) < min(generated.size) * .1:
+                raise ValueError("Reconstructed garment too small")
+            if checked:
+                print(f"job {job['id']} | Qwen3-VL 2B | validate type, hem, pattern and proportions", flush=True)
+                actual = identify(editor, result, schema)
+                verify_flatlay(cut, result, details, actual, (meta or job).get("shot") == "worn")
+            files[key] = png_bytes(result)
+            return
+        except ValueError as exc:
+            print(f"job {job['id']} | {key} rejected: {exc}", flush=True)
+        except Exception as exc:
+            print(f"job {job['id']} | {key} reconstruction unavailable: {exc}", flush=True)
+            break
+    files[key + "_failed"] = b"1"
 
 
 def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
-    photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
     category = job.get("category", "top")
+    if job.get("reference_url"):
+        cut = Image.open(io.BytesIO(client.download(job["reference_url"]))).convert("RGBA")
+        files = {"result": png_bytes(cut)}
+        add_flatlay(engines, job, cut, category, files, "flat")
+        client.upload(job, files)
+        return
+    photo = Image.open(io.BytesIO(client.download(job["photo_url"]))).convert("RGB")
     focus = job.get("focus")
     box = None
     if focus:
@@ -438,7 +527,7 @@ def handle_cutout(client: Client, job: dict, engines: Engines) -> None:
         alpha = engines.remove(photo).convert("RGBA").getchannel("A")
     cut = isolate(photo, alpha, category)
     files = {}
-    add_flatlay(engines, job, cut, category, files, "flat")
+    add_flatlay(engines, job, cut, category, files, "flat", photo=photo)
     if files:
         client.upload(job, dict(files, result=png_bytes(cut)))
     else:
@@ -536,6 +625,8 @@ def main():
         if a.reconstruct != "auto" or (reconstruct.ENV / "ready").exists():
             print("Loading FLUX.2 Klein 4B for local garment reconstruction...", flush=True)
             try:
+                if not (reconstruct.ENV / "vision-ready").exists():
+                    raise RuntimeError("Run setup.bat all to install Qwen3-VL before reconstructing")
                 engines.reconstruct = reconstruct.LocalEditor(a.reconstruct)
             except Exception as exc:
                 if a.reconstruct != "auto":

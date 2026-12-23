@@ -85,7 +85,10 @@ def classifier(download):
         ranked = seasons.argsort()
         season = list(SEASONS)[ranked[-1]] if seasons[ranked[-1]] - seasons[ranked[-2]] > .008 else "all"
         color = dominant_color(cut)
-        return dict(category=cat, name=color + " " + name, color=color, season=season)
+        kind = {"long winter coat": "coat", "denim jacket": "jacket", "fleece jacket": "jacket"}.get(name, name)
+        if cat in ("shoes", "accessory") or kind == "outerwear":
+            kind = ""
+        return dict(category=cat, name=color + " " + name, color=color, season=season, garment_type=kind)
     return classify
 
 

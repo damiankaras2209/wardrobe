@@ -51,6 +51,20 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 The worker bar stays at the bottom, including inside dialogs, and refreshes every 2.5 seconds. ETA is approximate, based on a single worker, and excludes idle polling and first-time downloads.
 Keep overlapping garments separate where possible. The models cannot reconstruct covered fabric or reliably distinguish every layer. Each import is limited to 12 proposals. For previously saved photos, use **Retry cutout** for the selected category or upload again to split into multiple items.
 
+## Garment length and scale
+
+In **Review photos** or **Clothes**, check the garment type, length and pattern.
+Choosing **Skirt** sets the category to **Bottom**. Choose mini, knee, midi or maxi.
+For more accurate relative scale, enter the actual length in centimetres from waistband
+to hem for bottoms or shoulder to hem for dresses and tops. This optional measurement
+takes priority in Styling. The worker never guesses centimetres from an uncalibrated photo.
+The preview uses approximate lengths for hem labels, keeps the shoes near ankle level
+and preserves the image aspect ratio. It is not a prediction of fit.
+
+Saving corrections queues a replacement from the original cutout. Choose **Redo cutout**
+only if the mask itself needs to change. New and previous items can be edited without
+uploading the photo again.
+
 ## AI product photos
 
 Update the server and the complete [Windows worker](tools/worker/README.md) together.
@@ -66,7 +80,7 @@ Each garment adds a generation step, so the first batch estimate may be low.
 In **Review photos**, choose **Compare & export** to check **AI flat lay** against
 **Original**, then use **Use finish** and **Save selected**. The model guesses hidden
 details and may change proportions, patterns, lettering or color. Both versions remain
-available under **Clothes**. For an older item, open it and choose **Retry cutout + flat lay**.
+available under **Clothes**. For an older item, open it and choose **Regenerate AI flat lay**.
 Regenerating replaces the previous generated version on success. Virtual try-on continues
 to use the original source. Existing Studio and Pressed selections remain available
 on previously edited items.

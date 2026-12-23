@@ -19,6 +19,21 @@ It removes the background from new clothing photos and, if you add the try-on mo
 4. Start **run.bat**. The first run asks for the server address, for example
    `http://192.168.1.50:8080`. Leave the window open to process photos.
 
+## Garment checks and upgrading
+
+Update both server and worker, then rerun `setup.bat all` to install
+[Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) in the editor
+environment. Allow several additional GB of disk and RAM. The reader runs locally,
+using CPU when GPU memory is limited. The CPU-only installation retains CLIP labels.
+
+Qwen sees the cutout and source context during automatic review. It checks for a
+waistband on skirts and a bodice on dresses. The generated item is classified again
+without the original image or requested type. Type, estimated hem, known pattern,
+color and, for flat bottoms, aspect ratio are checked. A rejected image gets one
+stricter retry. Ambiguous source types, missing skirt or dress lengths and repeated
+mismatches keep the original for review. These checks are estimates. An incorrect
+classification can still occur on both images. Verify the suggestion before saving.
+
 ## Local AI flat lays
 
 1. Look for **Flat lays: FLUX.2 Klein 4B** in the log and **AI flat lays online**
@@ -40,7 +55,7 @@ skip generation. A failed edit logs the reason and keeps the original available.
 - `run.bat --reconstruct on` forces model-level offload and exits if the model cannot load.
 - `run.bat --reconstruct off` runs the standard worker without the editor.
 - If setup fails, check driver support, free space and access to Hugging Face, then rerun
-  the installer. To retry an existing garment use **Clothes** → **Retry cutout + flat lay**.
+  the installer. To retry an existing garment use **Clothes** → **Regenerate AI flat lay**.
 
 ## Analysis models
 

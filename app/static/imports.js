@@ -94,6 +94,7 @@ function garmentForm(part, index) {
     if (choices) fillSelect(input, choices, part[key]);
     form.append(el("label", {}, label(key), input));
   }
+  garmentDetails(form, part, form.elements.category.closest("label"));
   use.onchange = () => form.classList.toggle("skipped", !use.checked);
   return form;
 }

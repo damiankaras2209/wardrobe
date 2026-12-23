@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import db
+from . import db, garments
 from .catalog import FINISHES, catalog_image
 from .images import save_cutout, save_upload
 
@@ -58,6 +58,7 @@ def item_out(r) -> dict:
         "color": r["color"], "season": r["season"], "notes": r["notes"], "shot": r["shot"],
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
+        **{k: r[k] for k in garments.DETAILS},
         "finish": r["finish"],
         "flatlay_url": url(r["profile_id"], "items", r["flatlay"]),
         "reconstruction_failed": bool(r["reconstruction_failed"]),
@@ -112,7 +113,7 @@ async def health(request):
 
 
 async def meta(request):
-    return JSONResponse({"categories": db.CATEGORIES, "seasons": db.SEASONS, "shots": db.SHOTS})
+    return JSONResponse({"garments": garments.SCHEMA, "categories": db.CATEGORIES, "seasons": db.SEASONS, "shots": db.SHOTS})
 
 
 async def list_profiles(request):
@@ -246,6 +247,7 @@ async def create_item(request):
         conn.close()
     async with request.form() as form:
         fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot", "focus", "finish")})
+        measurements = garments.details(form, fields["category"])
         data = await read_photo(form)
     try:
         photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(pid) / "items")
@@ -256,6 +258,7 @@ async def create_item(request):
         cur = conn.execute(
             "INSERT INTO items(profile_id, name, category, color, season, notes, shot, focus, finish, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], photo, thumb))
+        garments.store(conn, cur.lastrowid, measurements)
         conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
         conn.commit()
         row = get_item(conn, cur.lastrowid)
@@ -288,22 +291,27 @@ async def update_item(request):
         conn.execute("BEGIN IMMEDIATE")
         old = get_item(conn, iid)
         fields = validated_fields(body, partial=True, has_flatlay=bool(old["flatlay"]))
-        redo = any(k in fields and fields[k] != old[k] for k in ("category", "shot"))
+        fields.update(garments.details(body, fields.get("category", old["category"]), old))
+        correction = any(fields[k] != old[k] for k in garments.DETAILS)
+        redo = "shot" in fields and fields["shot"] != old["shot"]
         # Browsers serialize 0.0 as 0 when saving unchanged crop coordinates.
         if "focus" in fields:
             redo |= json.loads(fields["focus"] or "null") != json.loads(old["focus"] or "null")
+        category_changed = fields.get("category", old["category"]) != old["category"]
+        reuse = bool(old["cutout"] and not redo and correction and (not category_changed or fields["garment_type"]))
+        redo |= category_changed or correction
         if redo:
             # Supersede any in-flight result for the previous selection.
             conn.execute("DELETE FROM jobs WHERE item_id = ? AND kind = 'cutout'", (iid,))
-            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (iid,))
-            fields.update(cutout=None, flatlay=None, reconstruction_failed=0, finish="original")
+            conn.execute("INSERT INTO jobs(kind, item_id, reuse_cutout) VALUES ('cutout', ?, ?)", (iid, reuse))
+            fields.update(cutout=old["cutout"] if reuse else None, flatlay=None, reconstruction_failed=0, finish="original")
             invalidate_renders(conn, iid)
         if fields:
             sets = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE items SET {sets} WHERE id = ?", [*fields.values(), iid])
             conn.commit()
         if redo:
-            remove_files(old["profile_id"], "items", old["cutout"], old["flatlay"])
+            remove_files(old["profile_id"], "items", None if reuse else old["cutout"], old["flatlay"])
         return JSONResponse(item_out(get_item(conn, iid)))
     finally:
         conn.close()
@@ -328,12 +336,13 @@ async def reprocess_item(request):
     conn = db.connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        get_item(conn, iid)
+        item = get_item(conn, iid)
+        reuse = bool(item["cutout"] and request.query_params.get("flatlay") == "1")
         active = conn.execute(
             "SELECT 1 FROM jobs WHERE item_id = ? AND kind = 'cutout' AND status IN ('pending','running')", (iid,)
         ).fetchone()
         if not active:
-            conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (iid,))
+            conn.execute("INSERT INTO jobs(kind, item_id, reuse_cutout) VALUES ('cutout', ?, ?)", (iid, reuse))
             conn.commit()
         return JSONResponse(item_out(get_item(conn, iid)))
     finally:
@@ -392,7 +401,7 @@ def claim_import(conn, stale):
     lease = time.time()
     conn.execute("UPDATE imports SET status='running', last_ping=NULL, claimed_at=? WHERE id=?", (lease, row["id"]))
     path = f"/api/worker/imports/{row['id']}"
-    return {"kind": "analyze", "lease": lease, "id": row["id"], "photo_url": url(row["profile_id"], "imports", row["photo"]),
+    return {"kind": "analyze", "garments": garments.SCHEMA, "lease": lease, "id": row["id"], "photo_url": url(row["profile_id"], "imports", row["photo"]),
             "complete_url": f"{path}/complete?lease={lease}", "fail_url": f"{path}/fail?lease={lease}"}
 
 
@@ -421,6 +430,8 @@ async def import_result(request):
                     if not isinstance(raw, dict):
                         return err("Invalid garment.")
                     part = validated_fields(raw)
+                    part.update(garments.details(raw, part["category"]))
+                    part["length_cm"] = None  # Only accept a physical measurement from the owner.
                     part["focus"] = json.loads(part["focus"]) if part["focus"] else [0, 0, 1, 1]
                     data = await read_upload(form, f"part{index}")
                     total += len(data)
@@ -485,11 +496,16 @@ def review_import(pid, iid, action, selected):
                 part = parts[index]
                 fields = validated_fields({**raw, "focus": part["focus"], "shot": part["shot"]},
                                           has_flatlay=bool(part.get("flatlay")))
+                values = garments.details(raw, fields["category"], part)
+                corrected = fields["category"] != part["category"] or any(
+                    values[k] != part.get(k, "" if k != "length_cm" else None) for k in garments.DETAILS)
+                if corrected:
+                    fields["finish"] = "original"
                 stem = uuid.uuid4().hex
                 names = [stem + ".jpg", stem + "_t.webp", stem + "_cut.png"]
                 # Each item must remain editable after deleting another from the same photo.
                 originals = [row["photo"], row["thumb"], part["file"]]
-                if part.get("flatlay"):
+                if part.get("flatlay") and not corrected:
                     originals.append(part["flatlay"])
                     names.append(uuid.uuid4().hex + "_cut.png")
                 for old, new in zip(originals, names):
@@ -499,7 +515,10 @@ def review_import(pid, iid, action, selected):
                     "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout,flatlay,reconstruction_failed) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
                     fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], *names[:3],
-                    names[3] if len(names) == 4 else None, part.get("reconstruction_failed", False)))
+                    names[3] if len(names) == 4 else None, not corrected and part.get("reconstruction_failed", False)))
+                garments.store(conn, cur.lastrowid, values)
+                if corrected:
+                    conn.execute("INSERT INTO jobs(kind,item_id,reuse_cutout) VALUES ('cutout',?,1)", (cur.lastrowid,))
                 ids.append(cur.lastrowid)
         elif action != "discard":
             return err("Unknown action.", 404)
@@ -660,7 +679,9 @@ async def claim_job(request):
                 conn.commit()
                 return JSONResponse({
                     "id": job["id"], "kind": job["kind"], "lease": lease, "item_id": item["id"],
-                    "shot": item["shot"], "category": item["category"],
+                    "shot": item["shot"], "category": item["category"], "garments": garments.SCHEMA,
+                    **{k: item[k] for k in garments.DETAILS},
+                    "reference_url": url(item["profile_id"], "items", item["cutout"]) if job["reuse_cutout"] else None,
                     "focus": json.loads(item["focus"]) if item["focus"] else None,
                     "photo_url": url(item["profile_id"], "items", item["photo"]),
                     "complete_url": f"/api/worker/jobs/{job['id']}/complete" + suffix,
@@ -695,6 +716,12 @@ async def complete_job(request):
         data = await read_upload(form, "result")
         extra = await read_upload(form, "flat") if "flat" in form else None
         failed = "flat_failed" in form
+        try:
+            detected = json.loads(await read_upload(form, "details")) if "details" in form else {}
+        except ValueError:
+            return err("Invalid garment details.")
+        if not isinstance(detected, dict):
+            return err("Invalid garment details.")
     conn = db.connect()
     try:
         job = conn.execute("SELECT * FROM jobs WHERE id = ?", (jid,)).fetchone()
@@ -703,10 +730,15 @@ async def complete_job(request):
         if not current_claim(request, job):
             raise HTTPException(409, "This job is no longer assigned to this worker.")
         item = get_item(conn, job["item_id"])
+        # Automatic readings fill blanks only. Never infer centimetres or undo a user correction.
+        inferred = {k: detected[k] for k in ("garment_type", "garment_length", "pattern")
+                    if k in detected and not item[k]}
+        values = garments.details(inferred, item["category"], item)
         folder = db.files_dir() / str(item["profile_id"]) / "items"
         name = flat = None
         try:
-            name = await run_in_threadpool(save_cutout, data, folder)
+            if not job["reuse_cutout"]:
+                name = await run_in_threadpool(save_cutout, data, folder)
             if extra:
                 flat = await run_in_threadpool(save_cutout, extra, folder)
         except ValueError as e:
@@ -718,10 +750,12 @@ async def complete_job(request):
         if changed:
             # A retry with an unavailable editor must not destroy the previous flat lay.
             previous = get_item(conn, item["id"])
+            if inferred:
+                garments.store(conn, item["id"], values)
             finish = "flatlay" if flat else previous["finish"]
             conn.execute("UPDATE items SET cutout=?, flatlay=?, reconstruction_failed=?, finish=? WHERE id=?",
-                         (name, flat or previous["flatlay"], failed, finish, item["id"]))
-            if item["shot"] == "flat" or item["focus"]:
+                         (name or previous["cutout"], flat or previous["flatlay"], failed, finish, item["id"]))
+            if name and (item["shot"] == "flat" or item["focus"]):
                 invalidate_renders(conn, item["id"])
         conn.commit()
     finally:
@@ -730,7 +764,7 @@ async def complete_job(request):
         remove_files(item["profile_id"], "items", name, flat)
         raise HTTPException(409, "This selection changed during processing.")
     else:
-        remove_files(item["profile_id"], "items", item["cutout"], item["flatlay"] if flat else None)
+        remove_files(item["profile_id"], "items", item["cutout"] if name else None, item["flatlay"] if flat else None)
     return JSONResponse({"ok": True})
 
 

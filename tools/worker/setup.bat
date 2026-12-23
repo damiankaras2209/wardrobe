@@ -47,8 +47,10 @@ if not exist "%V%" %PY% -m venv .venv-reconstruct
 if not exist "%V%" goto :err
 "%V%" -m pip install --upgrade pip || goto :err
 "%V%" -m pip install %TORCH% || goto :err
-"%V%" -m pip install pillow "diffusers>=0.37,<1" "transformers>=4.57,<6" "accelerate>=1.2,<2" safetensors sentencepiece protobuf || goto :err
+"%V%" -m pip install pillow "diffusers>=0.37,<1" "transformers>=4.57.1,<6" "accelerate>=1.2,<2" safetensors sentencepiece protobuf || goto :err
+echo Loading FLUX.2 and downloading Qwen3-VL 2B for garment checks.
 "%V%" reconstruct.py install || goto :err
+echo ready>.venv-reconstruct\vision-ready
 echo ready>.venv-reconstruct\ready
 echo AI flat lays installed.
 goto :done

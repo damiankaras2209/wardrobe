@@ -134,6 +134,13 @@ MIGRATIONS = [
     ALTER TABLE imports ADD COLUMN last_ping REAL;
     ALTER TABLE jobs ADD COLUMN last_ping REAL;
     """,
+    """
+    ALTER TABLE items ADD COLUMN garment_type TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN garment_length TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN pattern TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN length_cm REAL;
+    ALTER TABLE jobs ADD COLUMN reuse_cutout INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 

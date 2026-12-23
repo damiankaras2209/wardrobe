@@ -291,13 +291,17 @@ async function pollStatus() {
       if (editing && state.editing === editing && isOpen("#item-dlg")) {
         const updated = fresh.find(i => i.id === editing.id);
         if (updated) {
+          const f = $("#item-form");
+          if (!detailsChanged(f, editing) && detailsChanged(f, updated)) {
+            garmentDetails(f, updated, f.category.closest("label"));
+          }
           state.editing = updated;
           showCutStatus(updated);
         }
       }
       const same = fresh.length === state.items.length && fresh.every((item, index) => {
         const old = state.items[index];
-        return item.id === old.id && item.cutout_status === old.cutout_status && item.cutout_url === old.cutout_url;
+        return item.id === old.id && item.cutout_status === old.cutout_status && item.cutout_url === old.cutout_url && item.flatlay_url === old.flatlay_url;
       });
       if (!same || (changed && ["studio", "outfits"].includes(state.view))) await loadContent(fresh);
     }
@@ -331,8 +335,9 @@ function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
   cut.hidden = !(item && item.cutout_url);
   const finish = $("#item-finish");
-  if (finish.dataset.source !== (item?.cutout_url || "")) {
-    finish.dataset.source = item?.cutout_url || "";
+  const revision = JSON.stringify([item?.cutout_url,item?.flatlay_url,item?.reconstruction_failed]);
+  if (finish.dataset.source !== revision) {
+    finish.dataset.source = revision;
     finish.replaceChildren();
     if (item?.cutout_url) finish.append(photoControls(item, cut));
   }
@@ -342,12 +347,16 @@ function showCutStatus(item) {
     failed: "Background removal failed: " + item.cutout_error,
   }[item.cutout_status] || "";
   note.hidden = !text; note.textContent = text;
-  retry.textContent = item?.flatlay_url ? "Regenerate flat lay and cutout" : "Retry cutout + flat lay";
+  const canEdit = item?.cutout_url && !["shoes","accessory"].includes(item.category);
+  retry.textContent = canEdit ? "Regenerate AI flat lay" : "Retry cutout";
+  $("#cut-only").hidden = !canEdit || ["pending","running"].includes(item.cutout_status);
   retry.hidden = !item || !["failed", "done", "none"].includes(item.cutout_status);
-  if (item && item.category !== $("#item-form").category.value) {
+  if (detailsChanged($("#item-form"), item)) {
     note.hidden = false;
-    note.textContent = "Save to prepare the new category.";
-    retry.hidden = true;
+    note.textContent = "Saving updates the garment and requests a new flat lay.";
+    retry.textContent = "Save & regenerate AI flat lay";
+    retry.hidden = false;
+    $("#cut-only").hidden = true;
   }
 }
 function openItem(item) {
@@ -361,6 +370,7 @@ function openItem(item) {
   const initialCategory = state.view === "studio"
     ? (sections[draft.section].length === 1 ? sections[draft.section][0] : draft.filter) : state.cat;
   fillSelect(f.category, state.meta.categories, item ? item.category : (initialCategory !== "all" ? initialCategory : ""), null, item ? null : "Choose a category…");
+  garmentDetails(f, item || {}, f.category.closest("label"));
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }
   $("#pick").hidden = !!item;
@@ -420,7 +430,7 @@ $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
   const defaultName = [f.color.value.trim(), label(f.category.value)].filter(Boolean).join(" ");
-  const data = { name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, color: f.color.value, notes: f.notes.value };
+  const data = { ...detailValues(f), name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, color: f.color.value, notes: f.notes.value };
   if (f.elements.finish) data.finish = f.elements.finish.value;
   btn.disabled = true; $("#item-error").textContent = "";
   try {
@@ -448,10 +458,17 @@ $("#item-delete").onclick = async () => {
   try { await api(`/items/${state.editing.id}`, { method: "DELETE" }); $("#item-dlg").close(); await loadProfiles(); }
   catch (err) { $("#item-error").textContent = err.message; }
 };
-$("#cut-retry").onclick = async () => {
+$("#cut-only").onclick = () => retryItem(false);
+$("#cut-retry").onclick = () => retryItem(true);
+async function retryItem(flatlay) {
   try {
+    if (detailsChanged($("#item-form"), state.editing)) {
+      $("#item-form").requestSubmit();
+      return;
+    }
     const id = state.editing.id;
-    const updated = await api(`/items/${id}/reprocess`, { method: "POST" });
+    const reuse = flatlay && state.editing.cutout_url && !["shoes","accessory"].includes(state.editing.category);
+    const updated = await api(`/items/${id}/reprocess${reuse ? "?flatlay=1" : ""}`, { method: "POST" });
     if (state.editing?.id !== id) return;
     state.editing = updated;
     showCutStatus(updated);

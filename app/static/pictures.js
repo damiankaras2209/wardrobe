@@ -55,6 +55,20 @@ function frame(img, shape) {
     left: -100*shape.x/shape.w+"%", top: -100*shape.y/shape.h+"%", objectFit: "fill" });
 }
 
+// Display estimates only. No absolute measurement is inferred from camera pixels.
+function garmentCm(item) {
+  if (item.length_cm) return item.length_cm;
+  const hem = item.garment_length;
+  const skirt = {mini:42, knee:59, midi:79, maxi:102};
+  if (item.garment_type === "skirt") return skirt[hem];
+  if (item.garment_type === "dress") return skirt[hem] && skirt[hem]+42;
+  if (["one-piece", "bottom"].includes(item.category)) {
+    const inseam = {short:35, knee:57, cropped:80, ankle:95, full:105}[hem];
+    return inseam && inseam + (item.category === "one-piece" ? 42 : 0);
+  }
+  return {cropped:44, waist:54, hip:68, longline:82, knee:100, midi:118, maxi:143}[hem];
+}
+
 function hangGarment(button, img, item) {
   const box = el("div", { className: "hanging-piece" });
   const scene = el("div", { className: "hanger" }, box);
@@ -65,8 +79,9 @@ function hangGarment(button, img, item) {
     frame(img, shape);
     const trousers = item.category === "bottom";
     const top = trousers ? 25 : 15;
+    const relative = Math.min(1, (garmentCm(item) || 110)/110);
     box.style.cssText = "top:" + top + "px;aspect-ratio:" + shape.aspect +
-      ";width:min(96%,calc((var(--hang-height) - " + (top+5) + "px) * " + shape.aspect + "))";
+      ";width:min(96%,calc((var(--hang-height) - " + (top+5) + "px) * " + (shape.aspect * relative) + "))";
     const wire = trousers ? shape.band*1.03 : Math.min(.84, shape.shoulders*.9);
     box.style.setProperty("--wire", wire*100 + "%");
     if (trousers) box.style.setProperty("--hook", shape.bandCenter*100 + "%");
@@ -85,7 +100,7 @@ function flatLay(items) {
     slot.dataset.category = item.category;
     root.append(slot);
     img.src = garmentURL(item, item.photo_url);
-    return { img, slot, category: item.category };
+    return { img, slot, category: item.category, cm: garmentCm(item) };
   });
   for (const part of parts) measured(part.img, shape => {
     part.shape = shape;
@@ -111,31 +126,40 @@ function arrangeLook(parts) {
   }
   if (parts.length === 1) {
     const p = parts[0];
-    fit(p, 228, 312);
+    fit(p, 228, p.cm ? Math.min(312, p.cm*1.94) : 312);
     place(p, 150, (400-p.h)/2, 1);
     return;
   }
   const side = extras.length && (upper || lower || shoes);
   const center = side ? 100 : 150;
   const mainWidth = side ? 184 : 252;
-  fit(lower, 108, 205);
-  const waist = lower ? Math.min(108, Math.max(75, lower.w*lower.shape.band)) : 97;
-  fit(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
+  function size(p, width, height) {
+    if (p?.cm) {
+      p.h = p.cm*1.94;
+      p.w = p.h*p.shape.aspect;
+    } else fit(p, width, height);
+  }
+  size(lower, 108, 205);
+  const waist = lower && !lower.cm ? Math.min(108, Math.max(75, lower.w*lower.shape.band)) : 97;
+  size(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
   fit(shoes, waist*1.14, 50);
   const waistGap = upper && lower ? 6 : 0;
-  const height = (upper?.h || 0) + (lower?.h || 0) + waistGap + (shoes ? shoes.h+4 : 0);
-  const factor = Math.min(1, 382/height);
+  // Preserve the ankle position when swapping long trousers for a skirt or shorts.
+  const legSpace = shoes && lower?.cm ? Math.max(0, 198-lower.h) :
+                   shoes && dress?.cm ? Math.max(0, 280-dress.h) : 0;
+  const height = (upper?.h || 0) + (lower?.h || 0) + waistGap + legSpace + (shoes ? shoes.h+4 : 0);
+  const factor = Math.min(1, 382/height, mainWidth/(upper?.w || 1), mainWidth/((lower?.w || 1)*1.26));
   for (const p of [upper, lower, shoes]) {
     if (p) { p.w *= factor; p.h *= factor; }
   }
   let y = (400-height*factor)/2;
   if (upper) { place(upper, center, y, 3); y += upper.h + waistGap * factor; }
   if (lower) { place(lower, center + (.5-lower.shape.bandCenter)*lower.w, y, 2); y += lower.h; }
-  if (shoes) place(shoes, center, y+4*factor, 1);
+  if (shoes) place(shoes, center, y+(4+legSpace)*factor, 1);
   if (!extras.length) return;
   const step = Math.min(172, 360 / extras.length);
   extras.forEach((p, index) => {
-    fit(p, side ? 94 : 210, step-8);
+    fit(p, side ? 94 : 210, Math.min(step-8, (p.cm || 160)*1.94*factor));
     place(p, side ? 247 : 150, 200+(index-(extras.length-1)/2)*step-p.h/2, 1);
   });
 }
