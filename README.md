@@ -42,7 +42,7 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 
 ## Turning photos into wardrobe items
 
-1. Update both the server and [worker directory](tools/worker/README.md) from the same branch. Run `setup.bat` and `run.bat` on the desktop.
+1. Download `/worker.zip` from your Wardrobe server to get its [matching worker](tools/worker/README.md). Extract the archive into the worker folder on the desktop and run `setup.bat`, then `run.bat`.
 2. Select **Add item**, take a photo, choose several files or drop photos onto the page. Analysis starts immediately. The worker detects clothing on people or separates objects photographed on their own.
 3. **Review photos** shows one editable form per detected piece. Check the cutout, name, category, color and season. Uncheck unwanted objects. **Save selected** adds the checked pieces together without queuing a second pass.
 4. You can close the dialog and come back from the worker bar. Drafts persist on the server until approved or discarded. Unsaved form edits last only in the current page. **Discard** removes the entire draft for that photo.

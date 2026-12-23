@@ -40,6 +40,17 @@ def test_styling(base):
         page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
         page.goto(base)
         assert_footer(page, "body")
+        # Check both states in one browser task so the live polling timer cannot race the fixture.
+        warning, offered, cleared = page.evaluate("""() => {
+          const s = {worker_online:true, analysis_online:false, active:[],running:0,
+                     pending:2, eta_seconds:null, waiting_for:{selection:2}};
+          workerStatus(s);
+          const warning = $("#status").innerText, offered = $("#worker-download").offsetWidth > 0;
+          workerStatus({...s, pending:0, waiting_for:{}});
+          return [warning, offered, $("#worker-download").hidden];
+        }""")
+        assert "Update worker for garment cutouts" in warning and "analysis" not in warning.lower()
+        assert offered and cleared
         page.locator("#rail .magnify").first.focus()
         page.locator("#rail .magnify").first.click()
         page.click("#zoom-close")

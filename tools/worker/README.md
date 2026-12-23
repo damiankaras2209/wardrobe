@@ -5,7 +5,9 @@ It removes the background from new clothing photos and, if you add the try-on mo
 
 ## Install or upgrade
 
-1. Stop the worker and update the complete `tools/worker` folder, including `run.bat`.
+1. Stop the worker with Ctrl+C. Use **Download matching worker** in the status bar or
+   open `/worker.zip` on your Wardrobe server. Extract the files directly into the existing
+   worker folder, replacing the scripts. Alternatively copy `tools/worker` from the exact server revision.
    Keep `server.txt`, `weights`, the FASHN checkout and model caches. The old `.venv`
    is left untouched. If copying over an older installation, ignore the two old
    feature-specific setup scripts.
@@ -18,6 +20,15 @@ It removes the background from new clothing photos and, if you add the try-on mo
    `setup.bat all` or `setup.bat cpu`. The latter disables try-on and reconstruction.
 4. Start **run.bat**. The first run asks for the server address, for example
    `http://192.168.1.50:8080`. Leave the window open to process photos.
+
+## Connected but jobs are waiting
+
+If the console says **Worker ready (cutouts and try-on)**, the older worker can render
+outfits but cannot claim automatic photo analysis or cutouts requiring a person mask.
+Install the matching archive above. Check that the new startup message includes
+**analysis, cutouts** and the same server address you use in your browser.
+Queued jobs remain on the server and resume when a compatible worker polls.
+You do not need to upload the photos again.
 
 ## Garment checks and upgrading
 

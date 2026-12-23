@@ -1,5 +1,7 @@
 """Wardrobe backend: profiles, clothing items and photos of people. JSON API under /api."""
+import io
 import json
+import zipfile
 import shutil
 import time
 import uuid
@@ -578,41 +580,65 @@ async def heartbeat(request):
     return JSONResponse({"ok": True})
 
 
+# Used by both the status report and the claim query. An old worker must never
+# process a photo that needs a person mask, a focus rectangle or a saved cutout.
+ADVANCED_CUTOUT = "(i.shot='worn' OR i.focus IS NOT NULL OR j.reuse_cutout=1)"
+
+
 async def status(request):
     now = time.time()
-    pending = running = 0
+
+    def online(kind):
+        return now - WORKER_SEEN.get(kind, 0) < ONLINE_SECONDS
+
+    pending = 0
     eta = 0.
-    blocked = False
     active = []
+    missing = {}
     conn = db.connect()
     try:
         for table, kind in (("imports", "analyze"), ("jobs", "cutout"), ("renders", "render")):
-            rows = conn.execute(f"SELECT status, claimed_at FROM {table} WHERE status IN ('pending','running')")
-            for row in rows:
-                if now - WORKER_SEEN.get(kind, 0) >= ONLINE_SECONDS:
-                    blocked = True
+            if kind == "cutout":
+                sql = (f"SELECT j.status, j.claimed_at, {ADVANCED_CUTOUT} AS advanced "
+                       "FROM jobs j JOIN items i ON i.id=j.item_id "
+                       "WHERE j.kind='cutout' AND j.status IN ('pending','running')")
+            else:
+                sql = f"SELECT status, claimed_at, 0 AS advanced FROM {table} WHERE status IN ('pending','running')"
+            for row in conn.execute(sql):
                 if row["status"] == "pending":
                     pending += 1
+                    required = "selection" if row["advanced"] else kind
+                    if not online(required):
+                        missing[required] = missing.get(required, 0) + 1
                     eta += DURATIONS[kind]
                 else:
-                    running += 1
                     active.append(kind)
                     eta += max(1, DURATIONS[kind] - (now - row["claimed_at"]))
-        selection = conn.execute(
-            "SELECT count(*) FROM jobs j JOIN items i ON i.id = j.item_id "
-            "WHERE j.status='pending' AND (i.shot='worn' OR i.focus IS NOT NULL)"
-        ).fetchone()[0]
-        renders = conn.execute("SELECT count(*) FROM renders WHERE status='pending'").fetchone()[0]
     finally:
         conn.close()
-    need_selection = bool(selection and now - WORKER_SEEN["selection"] >= ONLINE_SECONDS)
-    return JSONResponse({"worker_online": now - WORKER_SEEN["t"] < ONLINE_SECONDS,
-                         "flatlays_online": now - WORKER_SEEN.get("flatlays", 0) < ONLINE_SECONDS,
-                         "analysis_online": now - WORKER_SEEN.get("analyze", 0) < ONLINE_SECONDS,
-                         "needs_selection_worker": need_selection,
-                         "needs_render_worker": bool(renders and now - WORKER_SEEN["render"] >= ONLINE_SECONDS),
-                         "eta_seconds": None if blocked or need_selection else round(eta),
-                         "active": active, "pending": pending, "running": running})
+    blocked = bool(missing) or any(not online(kind) for kind in active)
+    return JSONResponse({"worker_online": online("t"), "flatlays_online": online("flatlays"),
+                         "analysis_online": online("analyze"), "waiting_for": missing,
+                         "needs_analysis_worker": "analyze" in missing,
+                         "needs_selection_worker": "selection" in missing,
+                         "needs_render_worker": "render" in missing,
+                         "eta_seconds": None if blocked else round(eta),
+                         "active": active, "pending": pending, "running": len(active)},
+                        headers={"Cache-Control": "no-store"})
+
+
+def worker_package(request):
+    """Ship the worker from this exact server build. Never bundle local settings or weights."""
+    directory = Path(__file__).resolve().parent.parent / "tools" / "worker"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for filename in ("worker.py", "analysis_engine.py", "reconstruct.py", "setup.bat", "run.bat", "README.md"):
+            path = directory / filename
+            if not path.is_file() or path.is_symlink():
+                return err("Worker package missing. Rebuild the server.", 503)
+            archive.write(path, filename)
+    return Response(output.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="wardrobe-worker.zip"', "Cache-Control": "no-store"})
 
 
 def fail_render_row(conn, rid: int, message: str) -> None:
@@ -668,9 +694,9 @@ async def claim_job(request):
                 return JSONResponse(payload)
         if "cutout" in kinds:  # quick jobs first
             job = conn.execute(
-                "SELECT * FROM jobs WHERE kind = 'cutout' AND (status = 'pending' OR (status = 'running' AND COALESCE(last_ping,claimed_at) < ?))"
-                " AND (? OR item_id IN (SELECT id FROM items WHERE shot = 'flat' AND focus IS NULL))"
-                " ORDER BY id LIMIT 1", (stale, selection)).fetchone()
+                "SELECT j.* FROM jobs j JOIN items i ON i.id=j.item_id WHERE j.kind='cutout' "
+                "AND (j.status='pending' OR (j.status='running' AND COALESCE(j.last_ping,j.claimed_at) < ?)) "
+                f"AND (? OR NOT {ADVANCED_CUTOUT}) ORDER BY j.id LIMIT 1", (stale, selection)).fetchone()
             if job is not None:
                 lease = time.time()
                 conn.execute("UPDATE jobs SET status = 'running', last_ping = NULL, claimed_at = ? WHERE id = ?", (lease, job["id"]))
@@ -1086,6 +1112,7 @@ app = Starlette(
     exception_handlers={HTTPException: api_error},
     routes=[
         Route("/api/health", health),
+        Route("/worker.zip", worker_package),
         Route("/catalog/{pid:int}/{bucket}/{finish}/{variant}/{name}", catalog_image),
         Route("/api/profiles/{pid:int}/imports", imports, methods=["GET", "POST"]),
         Route("/api/profiles/{pid:int}/imports/{iid:int}/{action:str}", review, methods=["POST"]),

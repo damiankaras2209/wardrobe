@@ -200,3 +200,7 @@ img[role=button]:focus-visible{outline:2px solid #3777ae;outline-offset:-2px}
 .garment-details label{min-width:0;margin:0}
 .garment-details .hint{grid-column:1/-1;font-size:12px;margin:0 0 6px}
 .garment-details input,.garment-details select{height:40px}
+
+#worker-bar{flex-wrap:wrap}
+#worker-bar #status{flex:1 1 270px;min-width:0}
+#worker-download{font-size:13px;font-weight:600;color:var(--accent);text-underline-offset:3px}

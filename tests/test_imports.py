@@ -152,3 +152,47 @@ def test_gpu_silent_fallback_is_not_reported_as_success():
     session = types.SimpleNamespace(get_providers=lambda: worker.CPU)
     with pytest.raises(RuntimeError, match="fell back"):
         worker.check_provider(session, [worker.CUDA, *worker.CPU])
+
+
+def test_legacy_worker_two_waiting_jobs_and_upgrade(base, monkeypatch):
+    from app import main
+    root, path = queue(base, "Worker upgrade")
+    monkeypatch.setattr(main, "WORKER_SEEN", {})
+    for name in ("One", "Two"):
+        assert call(base, "POST", root + "/items", fields={"name": name, "category": "top",
+                                                           "shot": "worn"}, photo=png())[0] == 201
+    legacy = "/api/worker/claim?kinds=cutout,render"
+    assert call(base, "POST", legacy)[0] == 204
+    status = lambda: call(base, "GET", "/api/status")[1]
+    assert status()["waiting_for"] == {"analyze": 1, "selection": 2}
+    assert call(base, "POST", path + "/discard")[0] == 200
+    s = status()
+    assert s["worker_online"] and s["pending"] == 2 and not s["running"]
+    assert s["waiting_for"] == {"selection": 2} and not s["needs_analysis_worker"]
+    assert s["eta_seconds"] is None
+    client = worker.Client(base)
+    def segment(image, category):
+        mask = Image.new("L", image.size)
+        mask.paste(255, (20, 20, 95, 95))
+        return mask
+    engines = worker.Engines(segment=segment, analyze=proposals)
+    for remaining in (1, 0):
+        assert worker.run_once(client, engines)
+        s = status()
+        assert s["pending"] == remaining and s["waiting_for"] == {}
+        assert s["eta_seconds"] is not None
+    assert all(r["cutout_status"] == "done" for r in call(base, "GET", root + "/items")[1])
+    call(base, "DELETE", root)
+
+
+def test_matching_worker_download(base):
+    import io
+    import zipfile
+    from pathlib import Path
+    code, data = call(base, "GET", "/worker.zip")
+    assert code == 200
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert set(archive.namelist()) == {"setup.bat", "run.bat", "worker.py", "reconstruct.py",
+                                         "analysis_engine.py", "README.md"}
+        for name in archive.namelist():
+            assert archive.read(name) == (Path(worker.__file__).parent / name).read_bytes()

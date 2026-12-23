@@ -5,20 +5,27 @@ const importPath = (pid, id) => `/profiles/${pid}/imports${id ? "/" + id : ""}`;
 
 function workerStatus(s) {
   const box = $("#status");
-  box.className = s?.worker_online ? "connected" : "";
+  const missing = s?.waiting_for || {};
+  const update = !!(s?.worker_online && (missing.analyze || missing.selection));
+  const blocked = Object.keys(missing).length > 0;
+  box.className = s?.worker_online && !blocked ? "connected" : "";
+  $("#worker-download").hidden = !update;
   let text = "Server unavailable · Worker status unknown";
   if (s) {
     const eta = s.eta_seconds;
-    const estimate = !s.pending && !s.running ? "Idle" : eta == null ? "ETA unavailable"
-      : eta >= 60 ? `~${Math.ceil(eta / 60)} min` : `~${Math.max(1, eta)} s`;
+    const estimate = !s.pending && !s.running ? "Idle" : eta == null ? "" :
+      eta >= 60 ? `~${Math.ceil(eta / 60)} min` : `~${Math.max(1, eta)} s`;
     const types = { analyze: "Analyzing", cutout: "Preparing", render: "Rendering" };
     const work = [...new Set(s.active.map(kind => types[kind]))].join(", ");
-    text = [s.worker_online ? "Worker online" : "Worker offline", work, `${s.running} active`,
-      `${s.pending} queued`, estimate].filter(Boolean).join(" · ");
-    if (s.worker_online && !s.analysis_online) text += " · Analysis worker needed";
-    if (s.flatlays_online) text += " · AI flat lays online";
-    if (s.needs_render_worker) text += " · Try-on worker needed";
-    if (s.needs_selection_worker) text += " · Updated worker needed";
+    const state = !s.worker_online ? "Worker offline" : blocked ? "Worker connected" : "Worker online";
+    text = [state, work, `${s.running} active`, `${s.pending} queued`, estimate].filter(Boolean).join(" · ");
+    if (update) {
+      const tasks = [missing.analyze && "photo analysis", missing.selection && "garment cutouts"].filter(Boolean);
+      text += " · Update worker for " + tasks.join(" and ") + ". Run setup.bat, then run.bat.";
+    }
+    if (s.worker_online && missing.cutout && !update) text += " · Start a cutout worker";
+    if (s.worker_online && s.needs_render_worker) text += " · Enable try-on";
+    if (s.flatlays_online && !blocked) text += " · AI flat lays online";
   }
   if (box.textContent !== text) box.textContent = text;
 }
