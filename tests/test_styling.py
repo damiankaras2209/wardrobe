@@ -138,6 +138,12 @@ def test_review_drafts_and_worker_status(base):
         assert page.locator(".proposal").count() == 2
         assert page.evaluate("document.querySelector('#review').scrollWidth <= document.querySelector('#review').clientWidth")
         assert page.locator(".proposal [name=color]").first.input_value() == "Blue"
+        assert page.locator(".proposal [name=finish]").first.input_value() == "studio"
+        page.locator(".proposal .compare-button").first.click()
+        page.click('#catalog-choice [value="pressed"]')
+        page.wait_for_function('document.querySelector("#after-photo").naturalWidth === 1200')
+        assert "/pressed/transparent/" in page.get_attribute("#transparent-download", "href")
+        page.click("#apply-finish")
         page.locator(".proposal [name=name]").first.fill("My shirt")
         page.locator(".proposal [name=use]").last.uncheck()
         page.evaluate("refreshImports()")
@@ -145,6 +151,7 @@ def test_review_drafts_and_worker_status(base):
         page.wait_for_selector("#review", state="hidden")
         saved = call(base, "GET", f"/api/profiles/{pid}/items")[1]
         assert len(saved) == 1 and saved[0]["name"] == "My shirt"
+        assert saved[0]["finish"] == "pressed"
         assert saved[0]["cutout_url"] and saved[0]["season"] == "summer"
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")

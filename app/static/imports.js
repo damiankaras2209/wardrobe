@@ -86,6 +86,7 @@ function garmentForm(part, index) {
   const use = el("input", { type: "checkbox", checked: true, name: "use" });
   form.append(el("label", { className: "include" }, use, "Include item " + (index + 1)),
     el("img", { src: part.cutout_url, alt: part.name }));
+  form.append(photoControls(part, $("img", form)));
   for (const key of ["name", "category", "color", "season", "notes"]) {
     const choices = key === "category" ? state.meta.categories : key === "season" ? state.meta.seasons : null;
     const input = choices ? el("select", { name: key }) :

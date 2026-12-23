@@ -128,3 +128,28 @@ button:hover:not(:disabled){filter:brightness(.93)}
 .batch-actions{justify-content:flex-end;flex-wrap:wrap;padding-top:8px;position:sticky;bottom:-18px;background:white;padding-bottom:8px}
 .batch .error:empty{display:none}
 @media(max-width:600px){#review{padding:10px}.batch{padding:10px}.batch-actions{bottom:-10px;gap:4px}.batch-actions button{padding:9px;font-size:13px}.batch-actions .approve{flex:1 0 100%}}
+
+/* Product finish controls are shared by import review and saved clothes. */
+.photo-controls{display:grid;gap:6px;margin:10px 0}
+.finishes{display:flex;padding:3px;background:#edf3fa;border-radius:12px;gap:2px}
+.finishes button{font-size:13px;font-weight:550;padding:8px 3px;flex:1;background:none;color:#405976}
+.finishes button[aria-pressed=true]{color:white;background:var(--accent);box-shadow:0 2px 6px #18324f26}
+.finish-note{color:var(--muted);font-size:13px}
+.compare-button{justify-self:start;background:none;color:#1a558c;text-decoration:underline;text-underline-offset:3px;padding:4px 0;font-size:14px}
+.proposal img.studio-light,.card img.studio-light{background:white}
+#catalog{width:min(94vw,860px);background:#f1f5fa}
+#catalog h2{margin:0;font-size:20px}
+.comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px auto;width:min(100%,85vh)}
+.comparison figure{position:relative;margin:0;background:white;overflow:hidden;border-radius:12px}
+.comparison figcaption{position:absolute;top:7px;left:8px;font-size:13px;font-weight:600;background:#ffffffec;padding:3px 7px;border-radius:6px}
+.comparison img{display:block;width:100%;aspect-ratio:4/5;object-fit:contain}
+#catalog-choice{max-width:380px;margin:auto}
+#catalog-note{font-size:14px;text-align:center;margin:8px auto 16px}
+.exports{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:14px;font-size:14px}
+.exports a{color:var(--accent);text-underline-offset:3px}
+@media(max-width:550px){
+ #catalog{padding:12px}
+ .comparison{gap:6px}
+ .comparison figcaption{position:static;text-align:center;padding:6px}
+ .exports button{width:100%}
+}

@@ -15,6 +15,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import db
+from .catalog import FINISHES, catalog_image
 from .images import save_cutout, save_upload
 
 MAX_UPLOAD = 25 * 1024 * 1024
@@ -57,6 +58,7 @@ def item_out(r) -> dict:
         "color": r["color"], "season": r["season"], "notes": r["notes"], "shot": r["shot"],
         "photo_url": url(r["profile_id"], "items", r["photo"]),
         "thumb_url": url(r["profile_id"], "items", r["thumb"]),
+        "finish": r["finish"],
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
         "focus": json.loads(r["focus"]) if r["focus"] else None,
         "cutout_status": r["cutout_status"] or ("done" if r["cutout"] else "none"),
@@ -204,6 +206,13 @@ def validated_fields(src: dict, partial: bool = False) -> dict:
         ):
             raise HTTPException(400, "Select a larger area around the garment.")
         out["focus"] = json.dumps(box) if box is not None else None
+    if not partial or "finish" in src:
+        finish = src.get("finish")
+        if finish is None and not partial:
+            finish = "original" if out["category"] in ("shoes", "accessory") else "studio"
+        if finish not in FINISHES:
+            raise HTTPException(400, "Unknown photo finish.")
+        out["finish"] = finish
     if not partial or "color" in src:
         out["color"] = clean(src.get("color"), 40)
     if not partial or "notes" in src:
@@ -234,7 +243,7 @@ async def create_item(request):
     finally:
         conn.close()
     async with request.form() as form:
-        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot", "focus")})
+        fields = validated_fields({k: form.get(k) for k in ("name", "category", "season", "color", "notes", "shot", "focus", "finish")})
         data = await read_photo(form)
     try:
         photo, thumb = await run_in_threadpool(save_upload, data, db.files_dir() / str(pid) / "items")
@@ -243,8 +252,8 @@ async def create_item(request):
     conn = db.connect()
     try:
         cur = conn.execute(
-            "INSERT INTO items(profile_id, name, category, color, season, notes, shot, focus, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], fields["focus"], photo, thumb))
+            "INSERT INTO items(profile_id, name, category, color, season, notes, shot, focus, finish, photo, thumb) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, fields["name"], fields["category"], fields["color"], fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], photo, thumb))
         conn.execute("INSERT INTO jobs(kind, item_id) VALUES ('cutout', ?)", (cur.lastrowid,))
         conn.commit()
         row = get_item(conn, cur.lastrowid)
@@ -276,7 +285,10 @@ async def update_item(request):
     try:
         conn.execute("BEGIN IMMEDIATE")
         old = get_item(conn, iid)
-        redo = any(k in fields and fields[k] != old[k] for k in ("category", "shot", "focus"))
+        redo = any(k in fields and fields[k] != old[k] for k in ("category", "shot"))
+        # Browsers serialize 0.0 as 0 when saving unchanged crop coordinates.
+        if "focus" in fields:
+            redo |= json.loads(fields["focus"] or "null") != json.loads(old["focus"] or "null")
         if redo:
             # Supersede any in-flight result for the previous selection.
             conn.execute("DELETE FROM jobs WHERE item_id = ? AND kind = 'cutout'", (iid,))
@@ -465,9 +477,9 @@ def review_import(pid, iid, action, selected):
                     created.append(new)
                     shutil.copyfile(source / old, target / new)
                 cur = conn.execute(
-                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,photo,thumb,cutout) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
-                    fields["season"], fields["notes"], fields["shot"], fields["focus"], *names))
+                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
+                    fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], *names))
                 ids.append(cur.lastrowid)
         elif action != "discard":
             return err("Unknown action.", 404)
@@ -994,6 +1006,7 @@ app = Starlette(
     exception_handlers={HTTPException: api_error},
     routes=[
         Route("/api/health", health),
+        Route("/catalog/{pid:int}/{bucket}/{finish}/{variant}/{name}", catalog_image),
         Route("/api/profiles/{pid:int}/imports", imports, methods=["GET", "POST"]),
         Route("/api/profiles/{pid:int}/imports/{iid:int}/{action:str}", review, methods=["POST"]),
         Route("/api/worker/imports/{iid:int}/{action:str}", import_result, methods=["POST"]),

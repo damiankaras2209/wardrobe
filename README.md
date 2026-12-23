@@ -48,6 +48,20 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 The worker bar refreshes every 2.5 seconds. ETA is approximate, based on a single worker, and excludes idle polling and first-time downloads.
 Keep overlapping garments separate where possible. The models cannot reconstruct covered fabric or reliably distinguish every layer. Each import is limited to 12 proposals. For previously saved photos, use **Retry cutout** for the selected category or upload again to split into multiple items.
 
+## Product photos
+
+In **Review photos** or by editing a saved item in **Clothes**, select **Compare & export**.
+Compare the same framing side by side. **Studio** gently evens out wrinkle shadows,
+**Pressed** gives a stronger effect, and **Original** restores the untouched cutout.
+Select **Use finish**, then save the form to keep your choice. New clothing defaults
+to Studio. Existing items, shoes and accessories start on Original.
+
+Download a centered **1200 × 1500** PNG on white with a soft shadow, or a transparent
+PNG at cutout resolution. The server renders these locally on demand. Switching finishes
+requires no worker job or new model and leaves the source used for virtual try-on intact.
+Smoothing adjusts shading only. Check patterns and pleats before saving. For crossed
+sleeves or deep folds, lay the garment flat and retake the photo.
+
 ## Development
 
     pip install -r requirements.txt pytest numpy scipy scikit-image

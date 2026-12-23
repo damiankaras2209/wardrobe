@@ -101,6 +101,7 @@
       </div>
       <img id="cutout" alt="Background removed" hidden>
     </div>
+    <div id="item-finish"></div>
     <div id="selection-tools" hidden>
       <p class="hint">Drag around one item or person if there are several. Leave a small margin.</p>
       <button type="button" class="ghost" id="whole" hidden>Use whole photo</button>
@@ -181,7 +182,24 @@
 </dialog>
 
 <dialog id="view-dlg"><img id="big" alt=""><div class="row end"><button type="button" id="view-close" class="ghost">Close</button></div></dialog>
+<dialog id="catalog" aria-labelledby="catalog-title">
+  <div class="bar"><h2 id="catalog-title">Product photo</h2>
+    <button id="catalog-close" class="ghost" type="button">Close</button>
+  </div>
+  <div class="comparison">
+    <figure><figcaption>Original</figcaption><img id="before-photo" alt="Unretouched garment"></figure>
+    <figure><figcaption id="finish-caption"></figcaption><img id="after-photo" alt="Selected finish"></figure>
+  </div>
+  <div id="catalog-choice"></div>
+  <p id="catalog-note" role="status"></p>
+  <div class="exports">
+    <a id="product-download" download>Store photo · 1200 × 1500</a>
+    <a id="transparent-download" download>Transparent PNG</a>
+    <button id="apply-finish" type="button">Use finish</button>
+  </div>
+</dialog>
 <script src="app.js"></script>
+<script src="catalog.js"></script>
 <script src="studio.js"></script>
 <script src="imports.js"></script>
 </body>

@@ -92,7 +92,7 @@ function render() {
       card.onclick = () => openBuilder(x);
       return card;
     }
-    const img = el("img", { src: x.cutout_url || x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
+    const img = el("img", { src: garmentURL(x), alt: x.name || "Photo of me", loading: "lazy" });
     const card = el("button", { className: "card", type: "button" }, img);
     if (clothes) {
       if (x.cutout_url) img.className = "isolated";
@@ -124,7 +124,7 @@ function flatLay(items) {
     const slot = el("div", { className: "slot" });
     slot.style.cssText = `left:${l}%;top:${t}%;width:${w}%;height:${h}%`;
     // Photos without a cutout yet keep their background; multiply hides a white one.
-    group.forEach(i => slot.append(el("img", { src: i.cutout_url || i.photo_url, alt: i.name, className: i.cutout_url ? "" : "raw" })));
+    group.forEach(i => slot.append(el("img", { src: garmentURL(i, i.photo_url), alt: i.name, className: i.cutout_url ? "" : "raw" })));
     root.append(slot);
   }
   return root;
@@ -148,7 +148,7 @@ function planRender(items) {
 const ALONGSIDE = ["shoes", "accessory"];
 const alongside = items => items.filter(i => ALONGSIDE.includes(i.category));
 function pieces(items, className) {
-  return el("div", { className }, ...items.map(i => el("img", { src: i.cutout_url || i.thumb_url, alt: i.name, title: i.name })));
+  return el("div", { className }, ...items.map(i => el("img", { src: garmentURL(i), alt: i.name, title: i.name })));
 }
 const sameIds = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 const renderBusy = r => !!r && ["pending", "running"].includes(r.status);
@@ -193,7 +193,7 @@ function renderBuilder() {
   const shown = state.items.filter(i => bd.cat === "all" || i.category === bd.cat);
   $("#outfit-picker").replaceChildren(...shown.map(i => {
     const b = el("button", { type: "button", className: "pick" + (bd.ids.includes(i.id) ? " on" : ""), title: i.name },
-      el("img", { src: i.cutout_url || i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
+      el("img", { src: garmentURL(i), alt: "" }), el("span", { textContent: i.name }));
     b.onclick = () => {
       bd.ids = bd.ids.includes(i.id) ? bd.ids.filter(x => x !== i.id) : [...bd.ids, i.id];
       renderBuilder();
@@ -403,7 +403,12 @@ $("#item-form").shot.onchange = $("#item-form").category.onchange = () => showCu
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
   cut.hidden = !(item && item.cutout_url);
-  if (item && item.cutout_url && cut.getAttribute("src") !== item.cutout_url) cut.src = item.cutout_url;
+  const finish = $("#item-finish");
+  if (finish.dataset.source !== (item?.cutout_url || "")) {
+    finish.dataset.source = item?.cutout_url || "";
+    finish.replaceChildren();
+    if (item?.cutout_url) finish.append(photoControls(item, cut));
+  }
   const text = !item ? "" : {
     pending: "Background removal is waiting for the desktop worker.",
     running: "Background is being removed…",
@@ -433,6 +438,7 @@ function openItem(item) {
   $("#item-delete").hidden = !item;
   const pv = $("#preview");
   pv.hidden = source.hidden = $("#selection-tools").hidden = !item;
+  delete $("#item-finish").dataset.source;
   setFocus(item?.focus || null);
   pv.src = item ? item.photo_url : "";
   showCutStatus(item);
@@ -485,6 +491,7 @@ $("#item-form").onsubmit = async e => {
   const f = e.target, btn = $("#item-save");
   const defaultName = [f.color.value.trim(), label(f.category.value)].filter(Boolean).join(" ");
   const data = { focus: focusBox, name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
+  if (f.elements.finish) data.finish = f.elements.finish.value;
   btn.disabled = true; $("#item-error").textContent = "";
   try {
     if (state.editing) await api(`/items/${state.editing.id}`, jsonOpts("PATCH", data));

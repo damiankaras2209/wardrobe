@@ -126,6 +126,8 @@ MIGRATIONS = [
     CREATE INDEX imports_profile ON imports(profile_id);
     CREATE INDEX imports_status ON imports(status);
     """,
+    # Existing wardrobes retain the exact look chosen before catalog editing.
+    "ALTER TABLE items ADD COLUMN finish TEXT NOT NULL DEFAULT 'original';",
 ]
 
 

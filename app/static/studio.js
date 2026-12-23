@@ -46,7 +46,7 @@ function renderCloset() {
   const items = state.items.filter(i => cats.includes(i.category) && (draft.filter === "all" || draft.filter === i.category));
   rail.replaceChildren(...items.map((i, index) => {
     const b = el("button", { title: i.name, onclick: () => toggleItem(i) },
-      el("img", { src: i.cutout_url || i.thumb_url, alt: "", loading: index < 12 ? "eager" : "lazy" }), el("span", { textContent: i.name }));
+      el("img", { src: garmentURL(i), alt: "", loading: index < 12 ? "eager" : "lazy" }), el("span", { textContent: i.name }));
     if (cutLabel(i)) b.append(el("small", { textContent: cutLabel(i) }));
     if (i.cutout_status === "failed") b.onclick = () => openItem(i);
     b.dataset.id = i.id;
