@@ -141,6 +141,7 @@ MIGRATIONS = [
     ALTER TABLE items ADD COLUMN length_cm REAL;
     ALTER TABLE jobs ADD COLUMN reuse_cutout INTEGER NOT NULL DEFAULT 0;
     """,
+    "ALTER TABLE items ADD COLUMN review_proportions INTEGER NOT NULL DEFAULT 0;",
 ]
 
 

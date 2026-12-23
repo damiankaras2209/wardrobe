@@ -64,6 +64,7 @@ def item_out(r) -> dict:
         "finish": r["finish"],
         "flatlay_url": url(r["profile_id"], "items", r["flatlay"]),
         "reconstruction_failed": bool(r["reconstruction_failed"]),
+        "review_proportions": bool(r["review_proportions"]),
         "cutout_url": url(r["profile_id"], "items", r["cutout"]),
         "focus": json.loads(r["focus"]) if r["focus"] else None,
         "cutout_status": r["cutout_status"] or ("done" if r["cutout"] else "none"),
@@ -306,7 +307,7 @@ async def update_item(request):
             # Supersede any in-flight result for the previous selection.
             conn.execute("DELETE FROM jobs WHERE item_id = ? AND kind = 'cutout'", (iid,))
             conn.execute("INSERT INTO jobs(kind, item_id, reuse_cutout) VALUES ('cutout', ?, ?)", (iid, reuse))
-            fields.update(cutout=old["cutout"] if reuse else None, flatlay=None, reconstruction_failed=0, finish="original")
+            fields.update(cutout=old["cutout"] if reuse else None, flatlay=None, reconstruction_failed=0, review_proportions=0, finish="original")
             invalidate_renders(conn, iid)
         if fields:
             sets = ", ".join(f"{k} = ?" for k in fields)
@@ -442,15 +443,16 @@ async def import_result(request):
                     name = await run_in_threadpool(save_cutout, data, db.files_dir() / str(pid) / "imports")
                     created.append(name)
                     flat = None
-                    if f"flat{index}" in form:
-                        data = await read_upload(form, f"flat{index}")
+                    review = f"flat{index}_review" in form
+                    if review or f"flat{index}" in form:
+                        data = await read_upload(form, f"flat{index}_review" if review else f"flat{index}")
                         total += len(data)
                         if total > 96 * 1024 * 1024:
                             return err("Cutouts too large.", 413)
                         flat = await run_in_threadpool(save_cutout, data, db.files_dir() / str(pid) / "imports")
                         created.append(flat)
-                        part["finish"] = "flatlay"
-                    parts.append(dict(part, file=name, flatlay=flat,
+                        part["finish"] = "original" if review else "flatlay"
+                    parts.append(dict(part, file=name, flatlay=flat, review_proportions=review,
                                       reconstruction_failed=f"flat{index}_failed" in form))
         changed = conn.execute("UPDATE imports SET status=?, error=?, parts=? WHERE id=? AND status='running' AND claimed_at=?",
                                ("failed" if message else "ready", message, json.dumps(parts), iid, row["claimed_at"]))
@@ -501,7 +503,8 @@ def review_import(pid, iid, action, selected):
                 values = garments.details(raw, fields["category"], part)
                 corrected = fields["category"] != part["category"] or any(
                     values[k] != part.get(k, "" if k != "length_cm" else None) for k in garments.DETAILS)
-                if corrected:
+                review = not corrected and part.get("review_proportions", False)
+                if corrected or (review and "finish" not in raw):
                     fields["finish"] = "original"
                 stem = uuid.uuid4().hex
                 names = [stem + ".jpg", stem + "_t.webp", stem + "_cut.png"]
@@ -514,10 +517,10 @@ def review_import(pid, iid, action, selected):
                     created.append(new)
                     shutil.copyfile(source / old, target / new)
                 cur = conn.execute(
-                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout,flatlay,reconstruction_failed) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
+                    "INSERT INTO items(profile_id,name,category,color,season,notes,shot,focus,finish,photo,thumb,cutout,flatlay,reconstruction_failed,review_proportions) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pid, fields["name"], fields["category"], fields["color"],
                     fields["season"], fields["notes"], fields["shot"], fields["focus"], fields["finish"], *names[:3],
-                    names[3] if len(names) == 4 else None, not corrected and part.get("reconstruction_failed", False)))
+                    names[3] if len(names) == 4 else None, not corrected and part.get("reconstruction_failed", False), review))
                 garments.store(conn, cur.lastrowid, values)
                 if corrected:
                     conn.execute("INSERT INTO jobs(kind,item_id,reuse_cutout) VALUES ('cutout',?,1)", (cur.lastrowid,))
@@ -740,7 +743,9 @@ async def complete_job(request):
     jid = int(request.path_params["jid"])
     async with request.form() as form:
         data = await read_upload(form, "result")
-        extra = await read_upload(form, "flat") if "flat" in form else None
+        review = "flat_review" in form
+        field = "flat_review" if review else "flat"
+        extra = await read_upload(form, field) if field in form else None
         failed = "flat_failed" in form
         try:
             detected = json.loads(await read_upload(form, "details")) if "details" in form else {}
@@ -778,9 +783,12 @@ async def complete_job(request):
             previous = get_item(conn, item["id"])
             if inferred:
                 garments.store(conn, item["id"], values)
-            finish = "flatlay" if flat else previous["finish"]
-            conn.execute("UPDATE items SET cutout=?, flatlay=?, reconstruction_failed=?, finish=? WHERE id=?",
-                         (name or previous["cutout"], flat or previous["flatlay"], failed, finish, item["id"]))
+            finish = previous["finish"]
+            if flat:
+                finish = "original" if review else "flatlay"
+            conn.execute("UPDATE items SET cutout=?, flatlay=?, reconstruction_failed=?, review_proportions=?, finish=? WHERE id=?",
+                         (name or previous["cutout"], flat or previous["flatlay"], failed,
+                          review if flat else previous["review_proportions"], finish, item["id"]))
             if name and (item["shot"] == "flat" or item["focus"]):
                 invalidate_renders(conn, item["id"])
         conn.commit()

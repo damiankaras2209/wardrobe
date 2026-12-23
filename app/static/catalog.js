@@ -45,6 +45,10 @@ function photoControls(item, image) {
   const input = el("input", { type: "hidden", name: "finish", value: item.finish || "original" });
   const note = el("small", { className: "finish-note" });
   function description(value) {
+    if (item.review_proportions && item.flatlay_url) {
+      return value === "flatlay" ? "Check the skirt length and waistband against the original before saving."
+        : "AI flat lay ready for review. Compare the skirt length before choosing it.";
+    }
     if (item.reconstruction_failed && item.flatlay_url) return "Regeneration failed. Previous flat lay retained.";
     if (item.reconstruction_failed) return "Original retained. Check garment type and length before regenerating.";
     if (!item.flatlay_url && value === "original" && !["shoes", "accessory"].includes(item.category))
@@ -60,7 +64,7 @@ function photoControls(item, image) {
   const compare = el("button", { type: "button", className: "compare-button", textContent: item.flatlay_url || input.value !== "original" ? "Compare & export" : "Export photo" });
   compare.onclick = () => {
     const dlg = $("#catalog");
-    const chosen = { value: input.value };
+    const chosen = { value: item.review_proportions && item.flatlay_url ? "flatlay" : input.value };
     const filename = (item.name || "garment").replace(/[^a-z0-9_-]+/gi, "-").slice(0, 60);
     $("#before-photo").parentElement.hidden = buttons.hidden;
     $("#before-photo").src = catalogURL(item, "original", "product");

@@ -85,6 +85,8 @@ def edit(pipe, image, category, generator, details=None, retry=False):
     pose = POSES[category]
     if kind == "skirt":
         pose = ("A skirt only. A single level waistband is the uppermost edge, one continuous hem below. "
+                "Keep the exact waistband-to-hem length relative to waistband width. "
+                "Let the fabric open naturally without shortening the skirt or exaggerating the flare. "
                 "No bodice, shoulders, neckline, straps, sleeves, trouser legs or dress.")
     constraints = f"Exact type: {kind}. Keep the {hem} hem length. "
     if details.get("pattern"):

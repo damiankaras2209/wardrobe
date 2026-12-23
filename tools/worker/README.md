@@ -40,8 +40,11 @@ using CPU when GPU memory is limited. The CPU-only installation retains CLIP lab
 Qwen sees the cutout and source context during automatic review. It checks for a
 waistband on skirts and a bodice on dresses. The generated item is classified again
 without the original image or requested type. Type, estimated hem, known pattern,
-color and, for flat bottoms, aspect ratio are checked. A rejected image gets one
-stricter retry. Ambiguous source types, missing skirt or dress lengths and repeated
+color and proportions are checked. For skirts the worker compares length relative
+to waistband width so spreading out the hem is allowed. If only that estimate is
+uncertain, the original stays selected and **Compare & export** shows the generated
+version for review. Choose **Use finish** and save to keep it. A type, hem, pattern
+or color mismatch still triggers one stricter retry. Ambiguous source types, missing skirt or dress lengths and repeated
 mismatches keep the original for review. These checks are estimates. An incorrect
 classification can still occur on both images. Verify the suggestion before saving.
 

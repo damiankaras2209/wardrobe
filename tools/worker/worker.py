@@ -400,6 +400,28 @@ def identify(editor, cut, schema, context=None):
                 pattern=pattern if pattern in schema["patterns"] else "")
 
 
+class SkirtProportionsUncertain(ValueError):
+    """The garment passed identity checks but its scale needs visual review."""
+
+
+def skirt_ratio(mask):
+    """Estimate length / waistband width, ignoring hem flare and thin hanger remnants."""
+    import numpy as np
+    # Use substantial rows to locate the fabric rather than a stray pixel at an edge.
+    counts = mask.sum(axis=1)
+    rows = np.flatnonzero(counts >= max(2, counts.max() * .10))
+    if len(rows) < 12:
+        raise SkirtProportionsUncertain("Too few fabric rows to measure the waistband")
+    height = rows[-1] - rows[0] + 1
+    # Skip the curved top edge. Median span is insensitive to holes in the mask.
+    band = mask[rows[0]+round(height*.04):rows[0]+round(height*.13)]
+    band = band[band.any(axis=1)]
+    if not len(band):
+        raise SkirtProportionsUncertain("Waistband not visible")
+    spans = band.shape[1] - band.argmax(axis=1) - band[:, ::-1].argmax(axis=1)
+    return height / float(np.median(spans))
+
+
 def verify_flatlay(source, result, expected, actual, worn):
     import numpy as np
     from skimage.color import rgb2lab
@@ -408,21 +430,36 @@ def verify_flatlay(source, result, expected, actual, worn):
         if expected.get(key) and expected[key] != actual[key]:
             raise ValueError(f"{key}: expected {expected[key]}, got {actual[key] or 'unknown'}")
 
-    def color_and_ratio(cut):
+    def fabric(cut):
         pixels = np.asarray(cut)
         mask = pixels[:, :, 3] >= 128
-        y, x = np.where(mask)
+        if not mask.any():
+            raise ValueError("Empty garment mask")
         rgb = pixels[mask, :3]
         lab = rgb2lab(rgb[::max(1, len(rgb)//3000)])
-        return np.median(lab, axis=0), (np.ptp(y)+1)/(np.ptp(x)+1)
+        return np.median(lab, axis=0), mask
 
-    color, ratio = color_and_ratio(source)
-    rendered, new_ratio = color_and_ratio(result)
+    color, source_mask = fabric(source)
+    rendered, output_mask = fabric(result)
     if np.linalg.norm(color-rendered) > 28:
         raise ValueError("Fabric color changed")
-    # Sleeve positions and body poses change width. Compare aspect only on laid-out lower garments.
-    if not worn and expected["category"] == "bottom" and not .72 <= new_ratio/ratio <= 1.38:
-        raise ValueError("Garment proportions changed")
+    if worn or expected["category"] != "bottom":
+        return
+    if expected.get("garment_type") == "skirt":
+        ratio, new_ratio = skirt_ratio(source_mask), skirt_ratio(output_mask)
+        reading = f"skirt length/waistband {ratio:.2f} -> {new_ratio:.2f}"
+        if not .72 <= new_ratio/ratio <= 1.38:
+            raise SkirtProportionsUncertain(reading)
+        print(f"Proportions OK | {reading}", flush=True)
+        return
+
+    def aspect(mask):
+        y, x = np.where(mask)
+        return (np.ptp(y)+1)/(np.ptp(x)+1)
+
+    ratio, new_ratio = aspect(source_mask), aspect(output_mask)
+    if not .72 <= new_ratio/ratio <= 1.38:
+        raise ValueError(f"Garment proportions changed: {ratio:.2f} -> {new_ratio:.2f}")
 
 
 def add_flatlay(engines, job, cut, category, files, key, meta=None, photo=None):
@@ -478,7 +515,14 @@ def add_flatlay(engines, job, cut, category, files, key, meta=None, photo=None):
             if checked:
                 print(f"job {job['id']} | Qwen3-VL 2B | validate type, hem, pattern and proportions", flush=True)
                 actual = identify(editor, result, schema)
-                verify_flatlay(cut, result, details, actual, (meta or job).get("shot") == "worn")
+                try:
+                    verify_flatlay(cut, result, details, actual, (meta or job).get("shot") == "worn")
+                except SkirtProportionsUncertain as exc:
+                    # An uncertain geometric estimate alone should not cost another diffusion pass.
+                    # A separate upload field prevents older servers from auto-selecting this image.
+                    files[key + "_review"] = png_bytes(result)
+                    print(f"job {job['id']} | {key} saved for review: {exc}", flush=True)
+                    return
             files[key] = png_bytes(result)
             return
         except ValueError as exc:

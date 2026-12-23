@@ -102,3 +102,58 @@ def test_existing_item_gets_missing_details_without_losing_measurement(base):
     assert saved["cutout_url"] == old["cutout_url"] and saved["reconstruction_failed"]
     assert saved["garment_length"] == "midi" and saved["length_cm"] == 76
     call(base, "DELETE", root)
+
+
+def test_skirt_can_flare_without_shortening_or_retry():
+    from PIL import ImageDraw
+    original = Image.new("RGBA", (100, 220))
+    original.paste("blue", (10, 10, 90, 210))
+
+    class Flared(Editor):
+        def __call__(self, *args):
+            super().__call__(*args)
+            image = Image.new("RGB", (280, 240), "white")
+            ImageDraw.Draw(image).polygon([(100, 20), (179, 20), (249, 219), (30, 219)], "blue")
+            return image
+
+    editor = Flared(SKIRT, SKIRT)
+    files = {}
+    worker.add_flatlay(worker.Engines(reconstruct=editor, remove=worker.threshold_remover),
+                       dict(id=18, garments=SCHEMA), original, "bottom", files, "flat0",
+                       dict(color="Blue", shot="flat"))
+    assert set(files) == {"flat0"} and len(editor.calls) == 1
+
+
+def narrow_skirt(*args):
+    meta, _ = proposals(*args)[0]
+    meta.update(category="bottom", shot="flat")
+    source = Image.new("RGBA", (110, 220))
+    source.paste("blue", (15, 10, 95, 210))
+    return [(meta, source)]
+
+
+def test_uncertain_skirt_available_on_import_and_regeneration(base):
+    root, path = queue(base, "Check skirt proportions")
+    client = worker.Client(base)
+    editor = Editor(SKIRT, SKIRT, SKIRT)
+    engines = worker.Engines(analyze=narrow_skirt, remove=worker.threshold_remover, reconstruct=editor)
+    assert worker.run_once(client, engines)
+    part = call(base, "GET", root + "/imports")[1][0]["parts"][0]
+    assert part["review_proportions"] and not part["reconstruction_failed"]
+    assert part["finish"] == "original" and len(editor.calls) == 1
+    assert client.download(part["flatlay_url"]) != client.download(part["cutout_url"])
+    assert call(base, "POST", path + "/approve", {"items": [dict(part, index=0)]})[0] == 200
+    def saved():
+        return call(base, "GET", root + "/items")[1][0]
+    first = saved()
+    assert first["review_proportions"] and first["finish"] == "original"
+    item = "/api/items/" + str(first["id"])
+    call(base, "POST", item + "/reprocess?flatlay=1")
+    assert worker.run_once(client, engines)
+    updated = saved()
+    assert updated["review_proportions"] and updated["finish"] == "original"
+    assert updated["flatlay_url"] != first["flatlay_url"] and len(editor.calls) == 2
+    assert updated["cutout_url"] == first["cutout_url"]
+    assert call(base, "PATCH", item, {"finish": "flatlay"})[1]["finish"] == "flatlay"
+    assert client.claim(["cutout"]) is None
+    call(base, "DELETE", root)
