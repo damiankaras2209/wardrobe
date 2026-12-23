@@ -3,30 +3,28 @@
 Runs on the desktop. CPU works for cutouts. It collects jobs from the Wardrobe server and uploads results.
 It removes the background from new clothing photos and, if you add the try-on model, renders outfits on your photo.
 
-1. Install [Python 3.12](https://www.python.org/downloads/) if missing.
-2. Double-click `setup.bat` (one time).
-3. Double-click `run.bat`. The first time it asks for the server address, for example
-   `http://192.168.1.50:8080`, and remembers it in `server.txt`. Startup downloads the background model (about 170 MiB) once.
-4. Leave the window open. Add clothes in the web app; the window logs each job and any errors.
+## Install or upgrade
 
-5. For try-on renders ("Render on me" in the outfit builder), also run `setup-tryon.bat` once (about 10 GB: PyTorch,
-   the FASHN VTON model and its weights). `run.bat` then loads it automatically; the window says
-   "analysis, cutouts and try-on" when it is active. If you already ran the try-on test kit, `run.bat` finds its
-   `..\tryon-test\weights` folder and you can skip the weights download.
+1. Stop the worker and update the complete `tools/worker` folder, including `run.bat`.
+   Keep `server.txt`, `weights`, the FASHN checkout and model caches. The old `.venv`
+   is left untouched. If copying over an older installation, ignore the two old
+   feature-specific setup scripts.
+2. Install 64-bit [Python 3.12](https://www.python.org/downloads/) with the Windows
+   launcher (3.10 and 3.11 are also detected). Install Git for Windows for a fresh FASHN checkout.
+3. Double-click **setup.bat**. When `nvidia-smi -L` works this installs analysis, FASHN
+   try-on and, on GPUs supporting bfloat16, [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)
+   reconstruction. Allow tens of GB of free space for packages and weights. Without
+   NVIDIA detection it installs CPU analysis only. To select a mode explicitly run
+   `setup.bat all` or `setup.bat cpu`. The latter disables try-on and reconstruction.
+4. Start **run.bat**. The first run asks for the server address, for example
+   `http://192.168.1.50:8080`. Leave the window open to process photos.
 
 ## Local AI flat lays
 
-1. Update the server first. Stop the worker and copy this entire folder, including
-   `reconstruct.py`. Complete `setup.bat` if you have not set up the base worker.
-2. On an NVIDIA desktop with CUDA and bfloat16 support, run `setup-reconstruction.bat`
-   once. This installs PyTorch and Diffusers in a separate `.venv-reconstruct` and
-   downloads [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)
-   into the Hugging Face cache. Allow tens of GB of free disk space and enough system RAM
-   for CPU offloading. The installer loads the weights and checks CUDA before enabling it.
-3. Start `run.bat`. Look for **Flat lays: FLUX.2 Klein 4B** in the log and **AI flat lays online**
+1. Look for **Flat lays: FLUX.2 Klein 4B** in the log and **AI flat lays online**
    in the app. If multiple workers share the queue, enable reconstruction on each one
    handling photos. Any analysis worker can claim a photo.
-4. Upload one garment first. In **Review photos**, check the AI silhouette, logos, pattern
+2. Upload one garment first. In **Review photos**, check the AI silhouette, logos, pattern
    and color against the original. Use **Original** if details changed. Photos stay on the
    local worker and Wardrobe server. The editor uses cached weights and local pipes.
 
@@ -44,11 +42,7 @@ skip generation. A failed edit logs the reason and keeps the original available.
 - If setup fails, check driver support, free space and access to Hugging Face, then rerun
   the installer. To retry an existing garment use **Clothes** → **Retry cutout + flat lay**.
 
-## Updating and troubleshooting
-
-Stop the worker, copy the complete `tools/worker` directory from the server branch, including `analysis_engine.py`, and rerun `setup.bat`. Keep `server.txt`, the existing model cache and any try-on weights. Older workers cannot claim automatic analysis jobs. Use `run.bat --tryon off` for analysis and cutouts without FASHN.
-
-The base worker uses `.venv\Scripts\python.exe`. The optional editor uses its own `.venv-reconstruct`. Both isolate their Python packages. The NVIDIA driver belongs to Windows. Model files are stored separately and survive environment recreation. The worker prints its interpreter path, actual ONNX provider, job ID, model stage, detected items and duration.
+## Analysis models
 
 - **SegFormer B2 Clothes** detects body parts and garment masks using the [ONNX conversion](https://huggingface.co/Xenova/segformer_b2_clothes). The first analysis downloads about 105 MiB.
 - **IS-Net** via rembg removes the background on flat lays. Separate visible objects become separate proposals. Two trouser legs and pairs of shoes on a person are grouped when their geometry matches.
@@ -72,8 +66,18 @@ Win+R, run `shell:startup`, and put a shortcut to `run.bat` there.
 
 ## Windows acceleration
 
-With a working `nvidia-smi -L`, `setup.bat` requests ONNX Runtime GPU 1.26 and CUDA 12, cuBLAS and cuDNN 9 libraries via pip, following the [ONNX Runtime installation guidance](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#preload-dlls).
-The worker checks the driver and DLLs before creating ONNX sessions and selects CPU if the checks fail. Look for `CUDAExecutionProvider` beside IS-Net and SegFormer in the log to confirm acceleration. CLIP stays on CPU.
-If `nvidia-smi` is unavailable, the installer selects CPU. Use `setup.bat cpu` to install CPU-only ONNX Runtime explicitly, or `run.bat --device cpu --tryon off` to use CPU for analysis in an existing environment.
+The GPU worker runs in `.venv-gpu`. ONNX Runtime GPU 1.26 and FASHN use the
+same PyTorch CUDA 12.8 and cuDNN 9 libraries. PyTorch loads first, following the
+[ONNX Runtime guidance](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#compatibility-with-pytorch).
+Avoid copying individual DLLs or adding separate NVIDIA pip packages to that environment.
+The editor runs in `.venv-reconstruct` with its own DLL path. CPU mode uses `.venv-cpu`.
+
+Setup and startup run a Torch convolution and a test image through both SegFormer and
+IS-Net. Look for **Conv OK** and **CUDAExecutionProvider | inference OK**. The first
+check downloads both models. To repeat the GPU check independently, run
+`.venv-gpu\Scripts\python.exe worker.py --check-gpu`. On failure the check exits with
+an error. During normal startup the worker switches analysis to CPU and skips automatic
+try-on if GPU initialization fails. Check the NVIDIA driver and rerun `setup.bat all`
+or use `setup.bat cpu` for an isolated CPU installation. CLIP always uses CPU.
 
 Use `run.bat --model u2net` to try a different background model, or `--steps 50` for slower, higher-quality try-on renders.

@@ -86,28 +86,30 @@
 <dialog id="item-dlg">
   <form method="dialog" id="item-form">
     <h2 id="item-title">Add clothing</h2>
-    <div id="pick">
-      <div class="row">
-        <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
-        <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+    <div id="item-media">
+      <div id="pick">
+        <div class="row">
+          <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+        </div>
+        <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
       </div>
-      <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
-    </div>
-    <p id="queue-note" class="hint" hidden></p>
-    <div id="imgs">
-      <div id="source" hidden>
-        <img id="preview" alt="Original photo" draggable="false" hidden>
-        <div id="selection" hidden></div>
+      <p id="queue-note" class="hint" hidden></p>
+      <div id="imgs">
+        <div id="source" hidden>
+          <img id="preview" alt="Original photo" draggable="false" hidden>
+          <div id="selection" hidden></div>
+        </div>
+        <img id="cutout" alt="Background removed" hidden>
       </div>
-      <img id="cutout" alt="Background removed" hidden>
+      <div id="item-finish"></div>
+      <div id="selection-tools" hidden>
+        <p class="hint">Drag around one item or person if there are several. Leave a small margin.</p>
+        <button type="button" class="ghost" id="whole" hidden>Use whole photo</button>
+      </div>
+      <p id="cut-status" role="status" class="hint" hidden></p>
+      <button type="button" id="cut-retry" class="ghost" hidden>Retry cutout</button>
     </div>
-    <div id="item-finish"></div>
-    <div id="selection-tools" hidden>
-      <p class="hint">Drag around one item or person if there are several. Leave a small margin.</p>
-      <button type="button" class="ghost" id="whole" hidden>Use whole photo</button>
-    </div>
-    <p id="cut-status" role="status" class="hint" hidden></p>
-    <button type="button" id="cut-retry" class="ghost" hidden>Retry cutout</button>
     <div id="fields">
       <label>Photo shows<select name="shot"></select></label>
       <p class="hint" id="shot-help"></p>

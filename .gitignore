@@ -8,3 +8,8 @@ tools/tryon-test/weights/
 tools/tryon-test/person/
 tools/tryon-test/garments/
 tools/tryon-test/results/
+tools/worker/.venv*/
+tools/worker/fashn-vton-1.5/
+tools/worker/weights/
+tools/worker/server.txt
+tools/worker/cpu-mode.txt

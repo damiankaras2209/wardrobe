@@ -154,3 +154,16 @@ button:hover:not(:disabled){filter:brightness(.93)}
  .comparison figcaption{position:static;text-align:center;padding:6px}
  .exports button{width:100%}
 }
+
+@media(min-width: 860px){
+  #item-dlg{width:min(92vw,1000px);padding:24px}
+  #item-form{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);column-gap:28px}
+  #item-form>h2,#item-form>.row,#item-error,#item-form:has(#fields[hidden]) #item-media{grid-column:1/-1}
+  #item-media,#fields{min-width:0}
+  #item-media{align-self:start;padding-top:8px}
+  #item-media #imgs img{max-height:46vh}
+  #item-media #pick{text-align:center}
+  #item-media #pick .row{justify-content:center}
+  #fields label:first-child{margin-top:0}
+  #item-form>.end{padding-top:12px;border-top:1px solid var(--line)}
+}

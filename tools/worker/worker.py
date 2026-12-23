@@ -7,7 +7,7 @@ Safe to stop at any time: unfinished jobs are handed out again after a few minut
 Jobs handled:
   analyze  detect items, cut them out, and suggest labels for review
   cutout   redo a single clothing cutout
-  render  show an outfit on a photo of the person (needs the try-on model, see setup-tryon.bat)
+  render  show an outfit on a photo of the person (needs the try-on model, see setup.bat)
 """
 import argparse
 import threading
@@ -165,48 +165,93 @@ class Engines:
     reconstruct: Optional[Callable] = None
 
 
+CPU = ["CPUExecutionProvider"]
+CUDA = "CUDAExecutionProvider"
 _DLL_HANDLES = []
 
 
-def providers(device="auto"):
-    """Check actual CUDA dependencies before requesting a CUDA inference session."""
-    import onnxruntime as ort
-    cpu = ["CPUExecutionProvider"]
-    if device == "cpu" or "CUDAExecutionProvider" not in ort.get_available_providers():
-        return cpu
+def check_torch():
+    """Let PyTorch load its own matched CUDA/cuDNN DLLs before ONNX opens a session."""
+    import importlib.util
     if sys.platform == "win32":
-        import ctypes
-        try:
-            driver = ctypes.WinDLL("nvcuda.dll")
-            if driver.cuInit(0) != 0:
-                raise OSError("no compatible NVIDIA driver/device")
-            site = Path(ort.__file__).resolve().parent.parent
-            folders = [site / "torch" / "lib", *sorted((site / "nvidia").glob("*/bin"))]
-            for folder in folders:
-                if folder.is_dir():
-                    _DLL_HANDLES.append(os.add_dll_directory(str(folder)))
-            for dll in ("cudart64_12", "cublasLt64_12", "cublas64_12", "cufft64_11", "cudnn64_9",
-                        "cudnn_ops64_9", "cudnn_cnn64_9", "cudnn_adv64_9", "cudnn_graph64_9",
-                        "cudnn_heuristic64_9", "cudnn_engines_precompiled64_9", "cudnn_engines_runtime_compiled64_9"):
-                _DLL_HANDLES.append(ctypes.WinDLL(dll + ".dll"))
-            _DLL_HANDLES.append(ctypes.WinDLL(str(site / "onnxruntime/capi/onnxruntime_providers_cuda.dll")))
-        except OSError as exc:
-            print(f"Using CPU. CUDA 12 unavailable ({exc}). Rerun setup.bat for GPU support.", flush=True)
-            return cpu
-    return ["CUDAExecutionProvider", *cpu]
+        spec = importlib.util.find_spec("torch")
+        if not spec or not spec.origin:
+            raise RuntimeError("CUDA PyTorch is missing")
+        lib = str(Path(spec.origin).parent / "lib")
+        if not _DLL_HANDLES:
+            # AddDllDirectory alone does not cover LoadLibrary calls inside cuDNN.
+            os.environ["PATH"] = lib + os.pathsep + os.environ.get("PATH", "")
+            _DLL_HANDLES.append(os.add_dll_directory(lib))
+    import torch
+    if not torch.cuda.is_available() or not torch.backends.cudnn.is_available():
+        raise RuntimeError("PyTorch cannot access CUDA and cuDNN")
+    if not str(torch.version.cuda).startswith("12.") or not 90000 <= torch.backends.cudnn.version() < 100000:
+        raise RuntimeError("Expected the CUDA 12 and cuDNN 9 PyTorch build")
+    # Exercise delayed cuDNN engine loads, which can fail even after import succeeds.
+    x = torch.ones((1, 3, 64, 64), device="cuda")
+    w = torch.ones((16, 3, 7, 7), device="cuda")
+    if torch.nn.functional.conv2d(x, w, stride=4)[0, 0, 0, 0].item() != 147:
+        raise RuntimeError("Unexpected CUDA convolution result")
+    print(f"PyTorch {torch.__version__} | CUDA {torch.version.cuda} | cuDNN {torch.backends.cudnn.version()} | Conv OK", flush=True)
+
+
+def providers(device="auto"):
+    if device == "cpu":
+        return CPU
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            if ctypes.WinDLL("nvcuda.dll").cuInit(0) != 0:
+                raise RuntimeError("NVIDIA driver initialization failed")
+            check_torch()
+        import onnxruntime as ort
+        if CUDA not in ort.get_available_providers():
+            raise RuntimeError("ONNX Runtime CUDA provider missing")
+    except Exception as exc:
+        print(f"Using CPU for analysis: {str(exc).partition(chr(10))[0] or type(exc).__name__}. Check setup.bat.", flush=True)
+        return CPU
+    return [CUDA, *CPU]
+
+
+def check_provider(session, execution):
+    if execution[0] == CUDA:
+        if session.get_providers()[0] != CUDA:
+            raise RuntimeError("ONNX Runtime fell back to CPU during initialization")
+        # Never pass the warm-up by silently repeating a failed GPU run on CPU.
+        session.disable_fallback()
 
 
 def make_remover(model: str, execution=None):
     if model == "threshold":
         return threshold_remover
-    from rembg import new_session, remove  # imported late so tests and --help work without it
+    from rembg import new_session, remove
 
-    session = new_session(model, providers=execution or providers())
-    try:
-        print(f"{model} running on:", session.inner_session.get_providers()[0], flush=True)
-    except Exception:
-        pass
+    execution = execution or providers()
+    session = new_session(model, providers=execution)
+    check_provider(session.inner_session, execution)
     return lambda img: remove(img, session=session)
+
+
+def prepare_analysis(model, device, strict=False):
+    execution = providers(device)
+    if strict and execution[0] != CUDA:
+        raise RuntimeError("GPU self-test failed. Check the driver or run setup.bat cpu.")
+    if execution[0] == CUDA:
+        try:
+            segment = make_segmenter(execution)
+            remove = make_remover(model, execution)
+            sample = Image.new("RGB", (512, 512), "white")
+            sample.paste("navy", (96, 80, 416, 432))
+            segment(sample)
+            remove(sample)
+            print(f"SegFormer + {model} | {CUDA} | inference OK", flush=True)
+            return remove, segment, True
+        except Exception as exc:
+            if strict:
+                raise
+            print(f"GPU inference failed: {str(exc)[:240]}. Restarting both analysis models on CPU.", flush=True)
+    print(f"SegFormer + {model} | CPUExecutionProvider", flush=True)
+    return make_remover(model, CPU), make_segmenter(CPU), False
 
 
 # Class IDs from Xenova/segformer_b2_clothes config.json. The model groups jackets and tops.
@@ -250,8 +295,9 @@ def make_segmenter(execution=None):
         nonlocal session
         if session is None:
             path = download_model("segformer-clothes-b2.onnx", MODEL_URL, MODEL_SHA)
-            session = ort.InferenceSession(str(path), providers=execution or providers())
-            print("Clothing segmentation:", session.get_providers()[0], flush=True)
+            selected = execution or providers()
+            session = ort.InferenceSession(str(path), providers=selected)
+            check_provider(session, selected)
         pixels = np.asarray(photo.resize((512, 512), Image.Resampling.BILINEAR), dtype=np.float32) / 255
         pixels -= [0.485, 0.456, 0.406]
         pixels /= [0.229, 0.224, 0.225]
@@ -470,16 +516,18 @@ def main():
     ap.add_argument("--interval", type=float, default=5, help="seconds between checks when idle")
     ap.add_argument("--reconstruct", choices=["auto", "on", "low", "off"], default="auto",
                     help="Local FLUX.2 Klein reference editing. Low uses sequential CPU offload.")
+    ap.add_argument("--check-gpu", action="store_true", help="Run both real analysis models and exit")
     a = ap.parse_args()
+    if a.check_gpu:
+        prepare_analysis(a.model, a.device, strict=True)
+        return
     if not a.server:
         sys.exit("Give the server address with --server http://host:port")
 
     client = Client(a.server)
     print("Python:", sys.executable, flush=True)
-    execution = providers(a.device)
-    print("Loading background removal model (first run downloads it)...", flush=True)
-    engines = Engines(remove=make_remover(a.model, execution), segment=make_segmenter(execution),
-                      analyze=make_analyzer(), model=a.model)
+    remove, segment, gpu = prepare_analysis(a.model, a.device)
+    engines = Engines(remove=remove, segment=segment, analyze=make_analyzer(), model=a.model)
     if a.reconstruct != "off":
         if __package__:
             from . import reconstruct
@@ -493,20 +541,23 @@ def main():
                 if a.reconstruct != "auto":
                     sys.exit(f"Reconstruction unavailable: {exc}")
                 print(f"Reconstruction unavailable: {exc}", flush=True)
-    print("Flat lays:", "FLUX.2 Klein 4B" if engines.reconstruct else "off (setup-reconstruction.bat)", flush=True)
+    print("Flat lays:", "FLUX.2 Klein 4B" if engines.reconstruct else "off (setup.bat)", flush=True)
     if a.tryon == "fake":
         engines.tryon = fake_tryon
         engines.renderer = "test compositor"
-    elif a.tryon == "auto":
+    elif a.tryon == "auto" and (gpu or a.device == "cpu"):
+        # --device cpu only affects segmentation. Try-on still needs the Torch DLLs.
         weights = find_weights(a.tryon_weights)
         if not weights:
             print("Optional try-on disabled. Photo analysis and cutouts are available.", flush=True)
         else:
             try:
+                if not gpu and sys.platform == "win32":
+                    check_torch()
                 print("Loading try-on model...", flush=True)
                 engines.tryon = make_tryon(weights, a.steps)
             except Exception as e:
-                print(f"Try-on unavailable ({e}): only background removal. Run setup-tryon.bat.", flush=True)
+                print(f"Try-on unavailable ({e}): analysis remains available. Run setup.bat.", flush=True)
     print(f"Worker ready ({'analysis, cutouts and try-on' if engines.tryon else 'analysis and cutouts'}), watching {a.server}. Ctrl+C to stop.", flush=True)
     delay = a.interval
     try:

@@ -51,8 +51,7 @@ Keep overlapping garments separate where possible. The models cannot reconstruct
 ## AI product photos
 
 Update the server and the complete [Windows worker](tools/worker/README.md) together.
-After the base worker setup, run `setup-reconstruction.bat` once on a compatible NVIDIA
-desktop. Start `run.bat` and check for **AI flat lays online**. This optional model
+On a compatible NVIDIA desktop, run the unified `setup.bat` once. Start `run.bat` and check for **AI flat lays online**. This optional model
 runs on the worker. The server alone cannot generate a flat lay.
 
 For each top, bottom, one-piece or outerwear item the worker uses the original cutout

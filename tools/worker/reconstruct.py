@@ -3,6 +3,7 @@ import atexit
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -96,9 +97,16 @@ def serve(mode):
 class LocalEditor:
     """One persistent model per desktop worker. No network listener or photo files."""
     def __init__(self, mode):
+        env = os.environ.copy()
+        if sys.platform == "win32":
+            # Never inherit the main worker's Torch DLL search path.
+            lib = ENV / "Lib" / "site-packages" / "torch" / "lib"
+            paths = [entry for entry in env.get("PATH", "").split(os.pathsep)
+                     if not entry.lower().rstrip("/\\").endswith("torch\\lib")]
+            env["PATH"] = os.pathsep.join([str(lib), *paths])
         self.child = subprocess.Popen([str(PYTHON), "-u", str(Path(__file__).resolve()), mode],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      text=True, encoding="ascii")
+                                      text=True, encoding="ascii", env=env)
         atexit.register(self.close)
         if not self.receive().get("ready"):
             raise RuntimeError("Editor failed to start")

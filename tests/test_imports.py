@@ -109,3 +109,46 @@ def test_windows_missing_cuda_falls_back_before_loading_session(monkeypatch, cap
     assert len(capsys.readouterr().out.splitlines()) == 1
     assert worker.providers("cpu") == ["CPUExecutionProvider"]
     assert not capsys.readouterr().out
+
+
+def test_windows_torch_is_loaded_before_onnx_session(monkeypatch):
+    import ctypes
+    calls = []
+    monkeypatch.setattr(worker.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda path: types.SimpleNamespace(cuInit=lambda flag: 0), raising=False)
+    monkeypatch.setattr(worker, "check_torch", lambda: calls.append("torch"))
+    def providers():
+        calls.append("ort")
+        return [worker.CUDA]
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(get_available_providers=providers))
+    assert worker.providers() == [worker.CUDA, *worker.CPU]
+    assert calls == ["torch", "ort"]
+
+
+def test_gpu_warmup_and_fallback(monkeypatch, capsys):
+    import pytest
+    monkeypatch.setattr(worker, "providers", lambda device: [worker.CUDA, *worker.CPU])
+    calls = []
+    def build(kind, execution):
+        def run(image):
+            calls.append((kind, execution[0]))
+            if execution[0] == worker.CUDA and kind == "remove":
+                raise RuntimeError("CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED")
+        return run
+    monkeypatch.setattr(worker, "make_segmenter", lambda execution: build("segment", execution))
+    monkeypatch.setattr(worker, "make_remover", lambda model, execution: build("remove", execution))
+    remove, segment, gpu = worker.prepare_analysis("isnet-general-use", "auto")
+    assert not gpu and "inference OK" not in capsys.readouterr().out
+    remove(None)
+    segment(None)
+    assert calls == [("segment", worker.CUDA), ("remove", worker.CUDA),
+                     ("remove", worker.CPU[0]), ("segment", worker.CPU[0])]
+    with pytest.raises(RuntimeError, match="CUDNN_STATUS"):
+        worker.prepare_analysis("isnet-general-use", "auto", strict=True)
+
+
+def test_gpu_silent_fallback_is_not_reported_as_success():
+    import pytest
+    session = types.SimpleNamespace(get_providers=lambda: worker.CPU)
+    with pytest.raises(RuntimeError, match="fell back"):
+        worker.check_provider(session, [worker.CUDA, *worker.CPU])

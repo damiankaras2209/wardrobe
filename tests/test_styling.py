@@ -75,9 +75,15 @@ def test_add_select_and_refresh(base):
         page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
         page.goto(base)
         page.click("#upload")
+        assert page.locator("#item-dlg").bounding_box()["width"] <= 390
         page.set_input_files("#pick input:not([capture])", {
             "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
+        page.set_viewport_size({"width": 1280, "height": 850})
         page.click("#review .manual")
+        page.wait_for_selector("#fields")
+        assert page.locator("#item-dlg").bounding_box()["width"] >= 900
+        assert page.locator("#fields").bounding_box()["x"] > page.locator("#item-media").bounding_box()["x"]
+        page.set_viewport_size({"width": 390, "height": 844})
         page.select_option("#item-form [name=shot]", "worn")
         page.select_option("#item-form [name=category]", "shoes")
         page.locator("#preview").scroll_into_view_if_needed()
@@ -102,6 +108,9 @@ def test_add_select_and_refresh(base):
         page.evaluate("pollStatus()")
         page.wait_for_selector('#cutout[src$="_cut.png"]')
         assert page.input_value("#item-form [name=name]") == "In progress"
+        page.set_viewport_size({"width": 1100, "height": 800})
+        assert page.locator("#item-dlg").bounding_box()["width"] >= 900
+        assert page.evaluate("document.querySelector('#item-dlg').scrollWidth <= document.querySelector('#item-dlg').clientWidth")
         page.click("#item-cancel")
         page.wait_for_selector('#grid img[src$="_cut.png"]')
         browser.close()
