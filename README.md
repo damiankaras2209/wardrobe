@@ -6,6 +6,9 @@ Self-hosted web app to catalogue the clothes you own and visualize outfits.
 
 Choose a profile, add clothing photos, then tap a piece to put it in the preview. Tap again to remove it.
 A one-piece replaces the top and bottom. Save the look and open it from Saved looks to edit it or try it on.
+Use the magnifier on the rail or tap a picture in the look, review or editor to zoom.
+Pinch, scroll or use the plus and minus buttons, then drag to pan. Tap the percentage to reset.
+The look matches garments by visible edges and waist width. These proportions are approximate.
 Use Clothes to manage individual items. Drafts reset when you switch profiles.
 
 Set city is optional. The browser sends the city search and selected coordinates to Open-Meteo,
@@ -43,9 +46,9 @@ Everything persistent goes in the `wardrobe_wardrobe-data` volume, mounted at `/
 2. Select **Add item**, take a photo, choose several files or drop photos onto the page. Analysis starts immediately. The worker detects clothing on people or separates objects photographed on their own.
 3. **Review photos** shows one editable form per detected piece. Check the cutout, name, category, color and season. Uncheck unwanted objects. **Save selected** adds the checked pieces together without queuing a second pass.
 4. You can close the dialog and come back from the worker bar. Drafts persist on the server until approved or discarded. Unsaved form edits last only in the current page. **Discard** removes the entire draft for that photo.
-5. For a missed item, use **Select manually** to target one garment instead of the automatic results. After saving, open **Clothes** to adjust the crop or reprocess. Manual entry also works with the worker offline, with cutouts queued for later.
+5. If detection misses a single garment, use **Add as one item** and specify its category. The worker checks for a person automatically. This option also works offline, with cutouts queued for later. Open **Clothes** to edit details or retry processing.
 
-The worker bar refreshes every 2.5 seconds. ETA is approximate, based on a single worker, and excludes idle polling and first-time downloads.
+The worker bar stays at the bottom, including inside dialogs, and refreshes every 2.5 seconds. ETA is approximate, based on a single worker, and excludes idle polling and first-time downloads.
 Keep overlapping garments separate where possible. The models cannot reconstruct covered fabric or reliably distinguish every layer. Each import is limited to 12 proposals. For previously saved photos, use **Retry cutout** for the selected category or upload again to split into multiple items.
 
 ## AI product photos

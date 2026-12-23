@@ -37,7 +37,6 @@
 </div>
 <dialog id="review">
   <div class="bar"><h2>Review photos</h2><button class="ghost" id="review-close">Close</button></div>
-  <p id="review-worker"></p>
   <div id="transfer" role="status"></div>
   <div id="batches"></div>
 </dialog>
@@ -98,21 +97,14 @@
       <div id="imgs">
         <div id="source" hidden>
           <img id="preview" alt="Original photo" draggable="false" hidden>
-          <div id="selection" hidden></div>
         </div>
         <img id="cutout" alt="Background removed" hidden>
       </div>
       <div id="item-finish"></div>
-      <div id="selection-tools" hidden>
-        <p class="hint">Drag around one item or person if there are several. Leave a small margin.</p>
-        <button type="button" class="ghost" id="whole" hidden>Use whole photo</button>
-      </div>
       <p id="cut-status" role="status" class="hint" hidden></p>
       <button type="button" id="cut-retry" class="ghost" hidden>Retry cutout</button>
     </div>
     <div id="fields">
-      <label>Photo shows<select name="shot"></select></label>
-      <p class="hint" id="shot-help"></p>
       <label>Category<select name="category" required></select></label>
       <label>Name<input name="name" maxlength="120" placeholder="Defaults to category and color"></label>
       <label>Color<input name="color" maxlength="40"></label>
@@ -200,7 +192,17 @@
     <button id="apply-finish" type="button">Use finish</button>
   </div>
 </dialog>
+<dialog id="zoom" aria-label="Picture zoom">
+  <div id="zoom-area"></div>
+  <div class="zoom-tools">
+    <button id="smaller" aria-label="Zoom out">−</button>
+    <button id="actual" aria-label="Reset zoom">100%</button>
+    <button id="larger" aria-label="Zoom in">+</button>
+    <button id="zoom-close">Close</button>
+  </div>
+</dialog>
 <script src="app.js"></script>
+<script src="pictures.js"></script>
 <script src="catalog.js"></script>
 <script src="studio.js"></script>
 <script src="imports.js"></script>

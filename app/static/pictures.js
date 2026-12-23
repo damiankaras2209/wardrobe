@@ -1,0 +1,225 @@
+// Measure a small copy once per immutable cutout. Keep the full resolution PNG for display.
+const silhouettes = new Map();
+function silhouette(img) {
+  const key = img.currentSrc || img.src;
+  if (silhouettes.has(key)) return silhouettes.get(key);
+  const W = img.naturalWidth || 1, H = img.naturalHeight || 1;
+  const full = { x: 0, y: 0, w: 1, h: 1, aspect: W/H, waist: .82, shoulders: .72, band: .9, bandCenter: .5 };
+  if (!img.naturalWidth || img.classList.contains("raw")) return full;
+  const canvas = document.createElement("canvas");
+  const scale = 192 / Math.max(W, H);
+  const w = canvas.width = Math.max(1, Math.round(W * scale));
+  const h = canvas.height = Math.max(1, Math.round(H * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let left = w, top = h, right = 0, bottom = 0;
+  const widths = [], centers = [];
+  for (let y = 0; y < h; y++) {
+    let run = 0, longest = 0, center = 0;
+    for (let x = 0; x < w; x++) {
+      if (data[(y*w+x)*4+3] < 80) { run = 0; continue; }
+      left = Math.min(left, x); right = Math.max(right, x+1);
+      top = Math.min(top, y); bottom = y+1;
+      if (++run > longest) {
+        longest = run;
+        center = x+1-run/2;
+      }
+    }
+    widths.push(longest);
+    centers.push(center);
+  }
+  if (right <= left) return full;
+  const bw = right-left, bh = bottom-top;
+  // Longest continuous span excludes sleeves that extend below the hem.
+  const span = (a,b) => Math.max(0, ...widths.slice(top+Math.floor(bh*a), top+Math.ceil(bh*b))) / bw;
+  const bandRow = widths.indexOf(Math.max(...widths.slice(top, top+Math.ceil(bh*.12))), top);
+  const shape = { x: left/w, y: top/h, w: bw/w, h: bh/h, aspect: W/H * (bw/w) / (bh/h),
+    band: Math.max(.45, widths[bandRow]/bw),
+    bandCenter: Math.max(.37, Math.min(.63, (centers[bandRow]-left)/bw)),
+    waist: Math.max(.45, span(.74,.89)), shoulders: Math.max(.38, span(.06,.16)) };
+  if (silhouettes.size >= 600) silhouettes.delete(silhouettes.keys().next().value);
+  silhouettes.set(key, shape);
+  return shape;
+}
+
+function measured(img, ready) {
+  const read = () => ready(silhouette(img));
+  if (img.complete) read();
+  else img.onload = img.onerror = read;
+}
+
+// Remove transparent padding by positioning the original within the measured box.
+function frame(img, shape) {
+  Object.assign(img.style, { position: "absolute", width: 100/shape.w+"%", height: 100/shape.h+"%",
+    left: -100*shape.x/shape.w+"%", top: -100*shape.y/shape.h+"%", objectFit: "fill" });
+}
+
+function hangGarment(button, img, item) {
+  const box = el("div", { className: "hanging-piece" });
+  const scene = el("div", { className: "hanger" }, box);
+  button.prepend(scene);
+  box.append(img);
+  if (!item.cutout_url) img.classList.add("raw");
+  measured(img, shape => {
+    frame(img, shape);
+    const trousers = item.category === "bottom";
+    const top = trousers ? 25 : 15;
+    box.style.cssText = "top:" + top + "px;aspect-ratio:" + shape.aspect +
+      ";width:min(96%,calc((var(--hang-height) - " + (top+5) + "px) * " + shape.aspect + "))";
+    const wire = trousers ? shape.band*1.03 : Math.min(.84, shape.shoulders*.9);
+    box.style.setProperty("--wire", wire*100 + "%");
+    if (trousers) box.style.setProperty("--hook", shape.bandCenter*100 + "%");
+    box.classList.add(trousers ? "clips" : "shoulders");
+  });
+}
+
+// Lay garments out in 300 x 400 design units. The waist and floor are shared anchors.
+function flatLay(items) {
+  const root = el("div", { className: "flat" });
+  if (!items.length) { root.append(el("p", { className: "hint", textContent: "Pick items below" })); return root; }
+  let remaining = items.length;
+  const parts = items.map(item => {
+    const img = el("img", { alt: item.name, className: item.cutout_url ? "" : "raw" });
+    const slot = el("div", { className: "slot", hidden: true }, img);
+    slot.dataset.category = item.category;
+    root.append(slot);
+    img.src = garmentURL(item, item.photo_url);
+    return { img, slot, category: item.category };
+  });
+  for (const part of parts) measured(part.img, shape => {
+    part.shape = shape;
+    frame(part.img, shape);
+    if (!--remaining) arrangeLook(parts);
+  });
+  return root;
+}
+
+function arrangeLook(parts) {
+  const by = cat => parts.find(p => p.category === cat);
+  const dress = by("one-piece"), upper = dress || by("top") || by("outerwear");
+  const lower = !dress && by("bottom"), shoes = by("shoes");
+  const extras = parts.filter(p => ![upper, lower, shoes].includes(p));
+  function fit(p, maxW, maxH) {
+    if (!p) return;
+    p.w = Math.min(maxW, maxH*p.shape.aspect);
+    p.h = p.w / p.shape.aspect;
+  }
+  function place(p, x, y, z) {
+    p.slot.style.cssText = "left:"+(x-p.w/2)/3+"%;top:"+y/4+"%;width:"+p.w/3+"%;height:"+p.h/4+"%;z-index:"+z;
+    p.slot.hidden = false;
+  }
+  if (parts.length === 1) {
+    const p = parts[0];
+    fit(p, 228, 312);
+    place(p, 150, (400-p.h)/2, 1);
+    return;
+  }
+  const side = extras.length && (upper || lower || shoes);
+  const center = side ? 100 : 150;
+  const mainWidth = side ? 184 : 252;
+  fit(lower, 108, 205);
+  const waist = lower ? Math.min(108, Math.max(75, lower.w*lower.shape.band)) : 97;
+  fit(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
+  fit(shoes, waist*1.14, 50);
+  // Overlap only cutouts. A raw photo's rectangular background would hide the next piece.
+  const join = upper && lower && !upper.img.classList.contains("raw") && !lower.img.classList.contains("raw")
+    ? Math.min(11, lower.h*.08) : 0;
+  const height = (upper?.h || 0) + (lower?.h || 0) - join + (shoes ? shoes.h+4 : 0);
+  const factor = Math.min(1, 382/height);
+  for (const p of [upper, lower, shoes]) {
+    if (p) { p.w *= factor; p.h *= factor; }
+  }
+  let y = (400-height*factor)/2;
+  if (upper) { place(upper, center, y, 3); y += upper.h-join*factor; }
+  if (lower) { place(lower, center + (.5-lower.shape.bandCenter)*lower.w, y, 2); y += lower.h; }
+  if (shoes) place(shoes, center, y+4*factor, 1);
+  if (!extras.length) return;
+  const step = Math.min(172, 360 / extras.length);
+  extras.forEach((p, index) => {
+    fit(p, side ? 94 : 210, step-8);
+    place(p, side ? 247 : 150, 200+(index-(extras.length-1)/2)*step-p.h/2, 1);
+  });
+}
+
+// The same viewer works inside an already open review, editor or comparison dialog.
+const zoomDialog = $("#zoom"), area = $("#zoom-area");
+const touches = new Map();
+let scale = 1, dx = 0, dy = 0;
+const clamp = (v, limit) => Math.max(-limit, Math.min(limit, v));
+
+function zoomPicture(img) {
+  const full = el("img", { src: img.currentSrc || img.src, alt: img.alt, draggable: false });
+  area.replaceChildren(full);
+  touches.clear();
+  scale = 1;
+  dx = dy = 0;
+  zoomDialog.showModal();
+  drawZoom();
+}
+function drawZoom() {
+  dx = clamp(dx, (scale-1)*area.clientWidth/2);
+  dy = clamp(dy, (scale-1)*area.clientHeight/2);
+  area.firstChild.style.transform = "translate("+dx+"px,"+dy+"px) scale("+scale+")";
+  $("#actual").textContent = Math.round(scale*100)+"%";
+  $("#smaller").disabled = scale <= 1;
+  $("#larger").disabled = scale >= 6;
+}
+function changeZoom(factor, point) {
+  const next = Math.min(6, Math.max(1, scale*factor));
+  const rect = area.getBoundingClientRect();
+  const x = point ? point.clientX-rect.left-rect.width/2 : 0;
+  const y = point ? point.clientY-rect.top-rect.height/2 : 0;
+  dx = x+(dx-x)*next/scale;
+  dy = y+(dy-y)*next/scale;
+  scale = next;
+  drawZoom();
+}
+$("#larger").onclick = () => changeZoom(1.5);
+$("#smaller").onclick = () => changeZoom(1/1.5);
+$("#actual").onclick = () => changeZoom(1/scale);
+$("#zoom-close").onclick = () => zoomDialog.close();
+zoomDialog.onclose = () => { area.replaceChildren(); touches.clear(); };
+zoomDialog.onkeydown = e => {
+  if (["+", "=", "-", "0"].includes(e.key)) changeZoom(e.key === "0" ? 1/scale : e.key === "-" ? 1/1.5 : 1.5);
+};
+area.onwheel = e => { e.preventDefault(); changeZoom(Math.exp(-e.deltaY*.002), e); };
+area.ondblclick = e => changeZoom(scale > 1 ? 1/scale : 2, e);
+function gesture() {
+  const [a,b=a] = touches.values();
+  return { clientX:(a.clientX+b.clientX)/2, clientY:(a.clientY+b.clientY)/2,
+    distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY) || 1 };
+}
+area.onpointerdown = e => {
+  area.setPointerCapture(e.pointerId);
+  touches.set(e.pointerId,e);
+};
+area.onpointermove = e => {
+  if (!touches.has(e.pointerId)) return;
+  const before = gesture();
+  touches.set(e.pointerId,e);
+  const after = gesture();
+  dx += after.clientX-before.clientX;
+  dy += after.clientY-before.clientY;
+  changeZoom(after.distance/before.distance, after);
+};
+area.onlostpointercapture = e => touches.delete(e.pointerId);
+
+const zoomTargets = "#imgs img, .proposal img, .batch-title img, #catalog img, #big, #composition img, #outfit-preview img";
+function prepareZoomTargets() {
+  document.querySelectorAll(zoomTargets).forEach(img => {
+    if (img.tabIndex === 0) return;
+    img.tabIndex = 0;
+    img.setAttribute("role","button");
+    img.setAttribute("aria-label","Zoom " + img.alt);
+    img.title = "Zoom";
+    img.onclick = () => zoomPicture(img);
+    img.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoomPicture(img); }
+    };
+  });
+}
+prepareZoomTargets();
+for (const node of document.querySelectorAll("#batches,#composition,#outfit-preview")) {
+  new MutationObserver(prepareZoomTargets).observe(node, { childList:true, subtree:true });
+}

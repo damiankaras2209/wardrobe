@@ -28,7 +28,7 @@ It removes the background from new clothing photos and, if you add the try-on mo
    and color against the original. Use **Original** if details changed. Photos stay on the
    local worker and Wardrobe server. The editor uses cached weights and local pipes.
 
-The worker processes garments sequentially, including for manual cutouts and retries.
+The worker processes garments sequentially, including for single-item uploads and retries.
 It supplies the isolated item on white to the editor, requests a category-specific
 front view and diffuse lighting, checks the output with SegFormer for a person and
 uses rembg to make a new mask. The person check is heuristic. Shoes and accessories
@@ -48,7 +48,7 @@ skip generation. A failed edit logs the reason and keeps the original available.
 - **IS-Net** via rembg removes the background on flat lays. Separate visible objects become separate proposals. Two trouser legs and pairs of shoes on a person are grouped when their geometry matches.
 - **[CLIP ViT-B/32](https://huggingface.co/Xenova/clip-vit-base-patch32)** uses quantized ONNX models on CPU (about 149 MiB combined) to suggest garment type and season. The worker compares both a full silhouette and a detail view. Close seasonal scores default to all seasons. It estimates color from the visible garment pixels using a Lab palette.
 - Weights for automatic analysis are downloaded to `U2NET_HOME` (default `~/.u2net`) on demand and verified by checksum. The worker sends no photos to the model host. If downloading fails, restore access to Hugging Face and click **Retry**.
-- A jacket and a shirt beneath it can share one mask. Overlaps, shadows, partial body crops, multiple people and small accessories can cause missing or extra proposals. Review the suggestions, or use **Select manually** for a single item.
+- A jacket and a shirt beneath it can share one mask. Overlaps, shadows, partial body crops, multiple people and small accessories can cause missing or extra proposals. Review the suggestions, or use **Add as one item** for a single item.
 
 ## Try-on
 

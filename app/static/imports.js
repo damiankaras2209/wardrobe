@@ -15,20 +15,18 @@ function workerStatus(s) {
     const work = [...new Set(s.active.map(kind => types[kind]))].join(", ");
     text = [s.worker_online ? "Worker online" : "Worker offline", work, `${s.running} active`,
       `${s.pending} queued`, estimate].filter(Boolean).join(" · ");
+    if (s.worker_online && !s.analysis_online) text += " · Analysis worker needed";
     if (s.flatlays_online) text += " · AI flat lays online";
     if (s.needs_render_worker) text += " · Try-on worker needed";
     if (s.needs_selection_worker) text += " · Updated worker needed";
   }
   if (box.textContent !== text) box.textContent = text;
-  $("#review-worker").textContent = text + (!s ? "" : s.analysis_online ? ""
-    : s.worker_online ? " — Update the desktop worker for automatic analysis." : " — Start run.bat to analyze photos.");
 }
 
 function showImportError(error) {
   $("#transfer").textContent = error.message;
 }
 function openReview() {
-  $("#review-worker").textContent ||= $("#status").textContent;
   if (!review.open) review.showModal();
 }
 inbox.onclick = () => { openReview(); refreshImports().catch(showImportError); };
@@ -136,7 +134,7 @@ function batchCard(row, pid) {
     await api(path + "/discard", { method: "POST" });
     await finish();
   });
-  action("Select manually", "ghost manual", async () => {
+  action("Add as one item", "ghost single", async () => {
     const response = await fetch(row.photo_url);
     if (!response.ok) throw new Error("Cannot load original photo.");
     const blob = await response.blob();
@@ -179,3 +177,19 @@ async function finishManual() {
     await refreshImports();
   } catch (err) { showImportError(err); }
 }
+
+// A native modal covers every ordinary stacking context. Keep the one live status
+// bar in the topmost dialog, including nested comparison and zoom dialogs.
+const workerBar = $("#worker-bar"), dialogs = [];
+const modalChanges = new MutationObserver(changes => {
+  for (const { target } of changes) {
+    const index = dialogs.indexOf(target);
+    if (index >= 0) dialogs.splice(index, 1);
+    if (target.open) dialogs.push(target);
+  }
+  (dialogs.at(-1) || document.body).append(workerBar);
+});
+document.querySelectorAll("dialog").forEach(d => modalChanges.observe(d, { attributes: true, attributeFilter: ["open"] }));
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--worker-height", workerBar.offsetHeight + "px");
+}).observe(workerBar);

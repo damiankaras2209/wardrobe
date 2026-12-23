@@ -8,6 +8,15 @@ from .helpers import call, png
 playwright = pytest.importorskip("playwright.sync_api")
 
 
+def assert_footer(page, parent):
+    page.wait_for_function("""parent => {
+        const bar = document.querySelector('#worker-bar');
+        const rect = bar.getBoundingClientRect();
+        return bar.parentElement.matches(parent) && Math.abs(rect.bottom-innerHeight) < 1 &&
+            bar.contains(document.elementFromPoint(10, innerHeight-8));
+    }""", arg=parent)
+
+
 def test_styling(base):
     with playwright.sync_playwright() as pw:
         executable = os.getenv("CHROMIUM_PATH", pw.chromium.executable_path)
@@ -30,6 +39,11 @@ def test_styling(base):
             json={"current": {"temperature_2m": 5}, "daily": {"precipitation_probability_max": [60]}}))
         page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
         page.goto(base)
+        assert_footer(page, "body")
+        page.locator("#rail .magnify").first.focus()
+        page.locator("#rail .magnify").first.click()
+        page.click("#zoom-close")
+        assert not page.locator("#composition img").count()
         page.click('#rail button[title="top"]')
         page.click('#rail button[title="bottom"]')
         assert page.locator("#composition img").count() == 2
@@ -57,7 +71,7 @@ def test_styling(base):
         call(base, "DELETE", f"/api/profiles/{pid}")
 
 
-def test_add_select_and_refresh(base):
+def test_add_zoom_and_refresh(base):
     from .helpers import drain
     import io
     from PIL import Image
@@ -79,24 +93,24 @@ def test_add_select_and_refresh(base):
         page.set_input_files("#pick input:not([capture])", {
             "name": "street.png", "mimeType": "image/png", "buffer": png(600, 800)})
         page.set_viewport_size({"width": 1280, "height": 850})
-        page.click("#review .manual")
+        page.click("#review .single")
         page.wait_for_selector("#fields")
         assert page.locator("#item-dlg").bounding_box()["width"] >= 900
         assert page.locator("#fields").bounding_box()["x"] > page.locator("#item-media").bounding_box()["x"]
         page.set_viewport_size({"width": 390, "height": 844})
-        page.select_option("#item-form [name=shot]", "worn")
+        assert not page.locator("#selection, #whole, [name=shot]").count()
         page.select_option("#item-form [name=category]", "shoes")
-        page.locator("#preview").scroll_into_view_if_needed()
-        box = page.locator("#preview").bounding_box()
-        page.mouse.move(box["x"] + box["width"] * .2, box["y"] + box["height"] * .4)
-        page.mouse.down()
-        page.mouse.move(box["x"] + box["width"] * .9, box["y"] + box["height"] * .8, steps=4)
-        page.mouse.up()
+        page.click("#preview")
+        page.click("#larger")
+        assert page.inner_text("#actual") == "150%"
+        assert_footer(page, "#zoom")
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#zoom", state="hidden")
+        assert_footer(page, "#item-dlg")
         page.click("#item-save")
         page.wait_for_selector('#rail button[title="Shoes"]')
         job = call(base, "POST", "/api/worker/claim?selection=1")[1]
-        assert job["focus"] == pytest.approx([.2, .4, .9, .8], abs=.01)
-        assert job["shot"] == "worn" and job["category"] == "shoes"
+        assert job["focus"] is None and job["category"] == "shoes"
         page.click('[data-view="clothes"]')
         page.click("#grid button")
         page.fill("#item-form [name=name]", "In progress")
@@ -150,6 +164,11 @@ def test_review_drafts_and_worker_status(base):
         assert page.locator(".proposal [name=color]").first.input_value() == "Blue"
         assert page.locator(".proposal [name=finish]").first.input_value() == "flatlay"
         page.locator(".proposal .compare-button").first.click()
+        assert_footer(page, "#catalog")
+        page.click("#before-photo")
+        assert_footer(page, "#zoom")
+        page.click("#zoom-close")
+        assert_footer(page, "#catalog")
         page.click('#catalog-choice [value="original"]')
         assert page.get_attribute("#transparent-download", "href") != page.locator(".proposal img").first.get_attribute("src")
         page.click('#catalog-choice [value="flatlay"]')
@@ -157,6 +176,7 @@ def test_review_drafts_and_worker_status(base):
         assert page.get_attribute("#transparent-download", "href") == page.locator(".proposal img").first.get_attribute("src")
         assert page.get_attribute("#before-photo", "src") != page.get_attribute("#after-photo", "src")
         page.click("#apply-finish")
+        assert_footer(page, "#review")
         page.locator(".proposal [name=name]").first.fill("My shirt")
         page.locator(".proposal [name=use]").last.uncheck()
         page.evaluate("refreshImports()")
@@ -168,3 +188,54 @@ def test_review_drafts_and_worker_status(base):
         assert saved[0]["cutout_url"] and saved[0]["season"] == "summer"
         browser.close()
         call(base, "DELETE", f"/api/profiles/{pid}")
+
+
+def test_hangers_and_look_ignore_transparent_padding(base):
+    import io
+    from PIL import Image
+    from .helpers import drain
+    from tools.worker.worker import Client
+
+    drain(base)
+    client = Client(base)
+    pid = call(base, "POST", "/api/profiles", {"name": "Proportions"})[1]["id"]
+    root = f"/api/profiles/{pid}"
+    for category, bounds in [("top", (45, 80, 175, 200)), ("bottom", (10, 4, 90, 184)),
+                              ("shoes", (40, 100, 160, 140))]:
+        call(base, "POST", root + "/items", fields={"name": category, "category": category}, photo=png())
+        image = Image.new("RGBA", (240, 240))
+        image.paste("navy", bounds)
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        client.complete(client.claim(["cutout"]), out.getvalue())
+    with playwright.sync_playwright() as pw:
+        executable = os.getenv("CHROMIUM_PATH", pw.chromium.executable_path)
+        if not os.path.isfile(executable):
+            pytest.skip("Chromium is not installed")
+        browser = pw.chromium.launch(executable_path=executable)
+        page = browser.new_page(viewport={"width": 1360, "height": 860})
+        page.set_default_timeout(5000)
+        page.add_init_script(f"localStorage.setItem('profile', '{pid}')")
+        page.goto(base)
+        for category, anchor, offset in [("top", "shoulders", 15), ("bottom", "clips", 25)]:
+            card = page.locator(f'#rail button[title="{category}"]')
+            scene = card.locator(".hanger").bounding_box()
+            piece = card.locator("." + anchor).bounding_box()
+            assert piece["y"] - scene["y"] == pytest.approx(offset, abs=1)
+            assert card.locator("img").bounding_box()["y"] < piece["y"]
+            card.click()
+        page.click('#sections button:text("Shoes")')
+        page.click("#rail button[data-id]")
+        for width in (1360, 390):
+            page.set_viewport_size({"width": width, "height": 850})
+            boxes = [page.locator(f'#composition [data-category="{c}"]:visible').bounding_box()
+                     for c in ("top", "bottom", "shoes")]
+            top, bottom, shoes = boxes
+            assert top["y"] < bottom["y"] < top["y"] + top["height"]
+            assert 0 < shoes["y"] - bottom["y"] - bottom["height"] < 6
+            assert shoes["width"] < 1.3 * bottom["width"]
+            assert abs(top["x"] + top["width"]/2 - bottom["x"] - bottom["width"]/2) < 1
+        page.click("#composition [data-category=top] img")
+        assert_footer(page, "#zoom")
+        browser.close()
+    call(base, "DELETE", root)

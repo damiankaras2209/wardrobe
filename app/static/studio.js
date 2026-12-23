@@ -50,7 +50,11 @@ function renderCloset() {
     if (cutLabel(i)) b.append(el("small", { textContent: cutLabel(i) }));
     if (i.cutout_status === "failed") b.onclick = () => openItem(i);
     b.dataset.id = i.id;
-    return b;
+    const image = $("img", b);
+    if (rail.className === "hanging") hangGarment(b, image, i);
+    const zoom = el("button", { className: "magnify", ariaLabel: "Zoom " + i.name,
+      title: "Zoom", onclick: () => zoomPicture(image) });
+    return el("div", { className: "rail-item" }, b, zoom);
   }));
   if (!items.length) rail.append(hint(state.items.length ? "No items here yet." : "Add a photo or drop it here to start your closet."));
   showLook();
@@ -73,7 +77,7 @@ function showLook(message = "") {
   $("#feedback").textContent = message;
   $("#save-look").disabled = !chosen.length || saving;
   $("#suggest").disabled = !state.items.length;
-  document.querySelectorAll("#rail button").forEach(b => b.setAttribute("aria-pressed", draft.ids.includes(Number(b.dataset.id))));
+  document.querySelectorAll("#rail button[data-id]").forEach(b => b.setAttribute("aria-pressed", draft.ids.includes(Number(b.dataset.id))));
   updateGuide();
 }
 

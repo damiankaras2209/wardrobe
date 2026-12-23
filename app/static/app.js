@@ -104,32 +104,6 @@ function render() {
   }));
 }
 
-// ----- flat lay: items placed like clothes laid out on the floor -----
-// Slot = [left, top, width, height] in percent of a 3:4 canvas.
-const SLOTS = {
-  top: [16, 3, 50, 38], outerwear: [50, 6, 46, 42], bottom: [22, 42, 46, 40],
-  "one-piece": [20, 4, 60, 68], shoes: [24, 83, 52, 15], accessory: [70, 52, 26, 26],
-};
-const SLOTS_DRESS = {
-  "one-piece": [14, 4, 56, 74], outerwear: [56, 6, 42, 44], accessory: [74, 30, 22, 18],
-  top: [72, 52, 26, 20], bottom: [72, 74, 26, 20], shoes: [24, 83, 52, 15],
-};
-function flatLay(items) {
-  const root = el("div", { className: "flat" });
-  if (!items.length) { root.append(el("p", { className: "hint", textContent: "Pick items below" })); return root; }
-  const slots = items.some(i => i.category === "one-piece") ? SLOTS_DRESS : SLOTS;
-  for (const [cat, [l, t, w, h]] of Object.entries(slots)) {
-    const group = items.filter(i => i.category === cat);
-    if (!group.length) continue;
-    const slot = el("div", { className: "slot" });
-    slot.style.cssText = `left:${l}%;top:${t}%;width:${w}%;height:${h}%`;
-    // Photos without a cutout yet keep their background; multiply hides a white one.
-    group.forEach(i => slot.append(el("img", { src: garmentURL(i, i.photo_url), alt: i.name, className: i.cutout_url ? "" : "raw" })));
-    root.append(slot);
-  }
-  return root;
-}
-
 // ----- outfit builder -----
 // Mirrors the server: which items the try-on model can show (a dress, or a top/jacket plus bottoms).
 function planRender(items) {
@@ -340,7 +314,6 @@ function bindPick(root, onFiles) {
     if (files.length) onFiles(files);
   });
 }
-const SHOT_LABELS = { flat: "The item on its own", worn: "Worn by a person" };
 function fillSelect(sel, values, current, names, placeholder) {
   const opts = values.map(v => el("option", { value: v, textContent: names ? names[v] : label(v), selected: v === current }));
   if (placeholder) opts.unshift(el("option", { value: "", textContent: placeholder, disabled: true, selected: !current }));
@@ -351,54 +324,8 @@ function cutLabel(item) {
 }
 
 const source = $("#source");
-let focusBox = null, previewURL = null, dragStart = null;
-function setFocus(box) {
-  focusBox = box;
-  const overlay = $("#selection");
-  overlay.hidden = $("#whole").hidden = !box;
-  if (box) {
-    const [x, y, right, bottom] = box;
-    Object.assign(overlay.style, { left: x * 100 + "%", top: y * 100 + "%",
-      width: (right - x) * 100 + "%", height: (bottom - y) * 100 + "%" });
-  }
-  updateShotHelp();
-}
-function updateShotHelp() {
-  const f = $("#item-form"), item = state.editing;
-  const modified = item && (item.shot !== f.shot.value || item.category !== f.category.value ||
-    JSON.stringify(item.focus) !== JSON.stringify(focusBox));
-  $("#shot-help").textContent = f.shot.value === "worn"
-    ? "Choose the visible garment. The worker removes the person and other categories. Jackets and tops share a mask."
-    : "The worker keeps the main object inside the selection. For shoes, include both.";
-  if (modified) {
-    $("#cut-status").hidden = false;
-    $("#cut-status").textContent = "Save to cut out the new selection.";
-    $("#cut-retry").hidden = true;
-  }
-}
-function point(e) {
-  const r = source.getBoundingClientRect();
-  return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height].map(v => Math.max(0, Math.min(1, v)));
-}
-source.onpointerdown = e => {
-  if (!e.isPrimary || e.button !== 0) return;
-  source.setPointerCapture(e.pointerId);
-  dragStart = { point: point(e), previous: focusBox };
-};
-source.onpointermove = e => {
-  if (!dragStart || !e.isPrimary) return;
-  const [x, y] = dragStart.point, [u, v] = point(e);
-  setFocus([Math.min(x, u), Math.min(y, v), Math.max(x, u), Math.max(y, v)]);
-};
-source.onpointerup = source.onpointercancel = e => {
-  if (!dragStart || !e.isPrimary) return;
-  if (e.type === "pointercancel" || !focusBox || focusBox[2] - focusBox[0] < .02 || focusBox[3] - focusBox[1] < .02)
-    setFocus(dragStart.previous);
-  dragStart = null;
-  showCutStatus(state.editing);
-};
-$("#whole").onclick = () => { setFocus(null); showCutStatus(state.editing); };
-$("#item-form").shot.onchange = $("#item-form").category.onchange = () => showCutStatus(state.editing);
+let previewURL = null;
+$("#item-form").category.onchange = () => showCutStatus(state.editing);
 
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
@@ -417,7 +344,11 @@ function showCutStatus(item) {
   note.hidden = !text; note.textContent = text;
   retry.textContent = item?.flatlay_url ? "Regenerate flat lay and cutout" : "Retry cutout + flat lay";
   retry.hidden = !item || !["failed", "done", "none"].includes(item.cutout_status);
-  updateShotHelp();
+  if (item && item.category !== $("#item-form").category.value) {
+    note.hidden = false;
+    note.textContent = "Save to prepare the new category.";
+    retry.hidden = true;
+  }
 }
 function openItem(item) {
   const dlg = $("#item-dlg"), f = $("#item-form");
@@ -431,16 +362,14 @@ function openItem(item) {
     ? (sections[draft.section].length === 1 ? sections[draft.section][0] : draft.filter) : state.cat;
   fillSelect(f.category, state.meta.categories, item ? item.category : (initialCategory !== "all" ? initialCategory : ""), null, item ? null : "Choose a category…");
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
-  fillSelect(f.shot, state.meta.shots, item ? item.shot : "flat", SHOT_LABELS);
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }
   $("#pick").hidden = !!item;
   $("#fields").hidden = !item;
   $("#item-save").hidden = !item;
   $("#item-delete").hidden = !item;
   const pv = $("#preview");
-  pv.hidden = source.hidden = $("#selection-tools").hidden = !item;
+  pv.hidden = source.hidden = !item;
   delete $("#item-finish").dataset.source;
-  setFocus(item?.focus || null);
   pv.src = item ? item.photo_url : "";
   showCutStatus(item);
   const note = $("#queue-note");
@@ -453,9 +382,9 @@ function setFile(file) {
   const pv = $("#preview");
   if (previewURL) URL.revokeObjectURL(previewURL);
   pv.src = previewURL = URL.createObjectURL(file);
-  pv.hidden = source.hidden = $("#selection-tools").hidden = false;
+  pv.hidden = source.hidden = false;
   $("#pick").hidden = true; $("#fields").hidden = false; $("#item-save").hidden = false;
-  $("#item-form").shot.focus({ preventScroll: true });
+  $("#item-form").category.focus({ preventScroll: true });
 }
 // Take the next photo from the queue, or close the dialog when there is none.
 function nextQueued() {
@@ -483,7 +412,7 @@ $("#item-cancel").onclick = () => { state.queue = []; $("#item-dlg").close(); };
 $("#item-dlg").addEventListener("close", () => {
   state.queue = [];
   if (previewURL) URL.revokeObjectURL(previewURL);
-  previewURL = dragStart = state.editing = state.file = null;
+  previewURL = state.editing = state.file = null;
   manualImport = null;
   pollStatus();
 });
@@ -491,14 +420,14 @@ $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
   const defaultName = [f.color.value.trim(), label(f.category.value)].filter(Boolean).join(" ");
-  const data = { focus: focusBox, name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
+  const data = { name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, color: f.color.value, notes: f.notes.value };
   if (f.elements.finish) data.finish = f.elements.finish.value;
   btn.disabled = true; $("#item-error").textContent = "";
   try {
     if (state.editing) await api(`/items/${state.editing.id}`, jsonOpts("PATCH", data));
     else {
       const fd = new FormData();
-      Object.entries(data).forEach(([k, v]) => fd.append(k, k === "focus" ? JSON.stringify(v) : v));
+      Object.entries(data).forEach(([k, v]) => fd.append(k, v));
       fd.append("photo", state.file);
       await api(`/profiles/${state.pid}/items`, { method: "POST", body: fd });
       await finishManual();
