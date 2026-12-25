@@ -4,7 +4,7 @@ function silhouette(img) {
   const key = img.currentSrc || img.src;
   if (silhouettes.has(key)) return silhouettes.get(key);
   const W = img.naturalWidth || 1, H = img.naturalHeight || 1;
-  const full = { x: 0, y: 0, w: 1, h: 1, aspect: W/H, waist: .82, shoulders: .72, band: .9, bandCenter: .5 };
+  const full = { x: 0, y: 0, w: 1, h: 1, aspect: W/H, waist: .82, waistCenter: .5, shoulders: .72, band: .9, bandCenter: .5 };
   if (!img.naturalWidth || img.classList.contains("raw")) return full;
   const canvas = document.createElement("canvas");
   const scale = 192 / Math.max(W, H);
@@ -33,11 +33,21 @@ function silhouette(img) {
   const bw = right-left, bh = bottom-top;
   // Longest continuous span excludes sleeves that extend below the hem.
   const span = (a,b) => Math.max(0, ...widths.slice(top+Math.floor(bh*a), top+Math.ceil(bh*b))) / bw;
-  const bandRow = widths.indexOf(Math.max(...widths.slice(top, top+Math.ceil(bh*.12))), top);
+  // Sample the median span near each edge so a belt loop or cuff can't set the scale.
+  function edge(start, end) {
+    const rows = [];
+    for (let y = top+Math.floor(bh*start); y < top+Math.ceil(bh*end); y++) {
+      if (widths[y] >= bw*.2) rows.push(y);
+    }
+    if (!rows.length) return { width: Math.max(.45, span(start,end)), center: .5 };
+    rows.sort((a,b) => widths[a]-widths[b]);
+    const row = rows[Math.floor(rows.length/2)];
+    return { width: widths[row]/bw, center: (centers[row]-left)/bw };
+  }
+  const band = edge(.01,.08), hem = edge(.84,.97);
   const shape = { x: left/w, y: top/h, w: bw/w, h: bh/h, aspect: W/H * (bw/w) / (bh/h),
-    band: Math.max(.45, widths[bandRow]/bw),
-    bandCenter: Math.max(.37, Math.min(.63, (centers[bandRow]-left)/bw)),
-    waist: Math.max(.45, span(.74,.89)), shoulders: Math.max(.38, span(.06,.16)) };
+    band: band.width, bandCenter: band.center,
+    waist: hem.width, waistCenter: hem.center, shoulders: Math.max(.38, span(.06,.16)) };
   if (silhouettes.size >= 600) silhouettes.delete(silhouettes.keys().next().value);
   silhouettes.set(key, shape);
   return shape;
@@ -100,7 +110,7 @@ function flatLay(items) {
     slot.dataset.category = item.category;
     root.append(slot);
     img.src = garmentURL(item, item.photo_url);
-    return { img, slot, category: item.category, cm: garmentCm(item) };
+    return { img, slot, category: item.category, cm: garmentCm(item), measuredLength: !!item.length_cm };
   });
   for (const part of parts) measured(part.img, shape => {
     part.shape = shape;
@@ -141,20 +151,36 @@ function arrangeLook(parts) {
   }
   size(lower, 108, 205);
   const waist = lower && !lower.cm ? Math.min(108, Math.max(75, lower.w*lower.shape.band)) : 97;
-  size(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
+  if (!lower) size(upper, Math.min(mainWidth, dress ? 224 : waist*1.12 / (upper?.shape.waist || .7)), dress ? 308 : 149);
+  const paired = upper && lower;
+  const upperCenter = paired ? upper.shape.waistCenter : .5;
+  const lowerCenter = lower ? lower.shape.bandCenter : .5;
+  if (paired) {
+    // Prefer a measured length over an estimate. Break ties at the waistband.
+    if ((upper.measuredLength && !lower.measuredLength) || (upper.cm && !lower.cm)) {
+      size(upper, mainWidth, 149);
+      lower.w = upper.w * upper.shape.waist / lower.shape.band;
+      lower.h = lower.w / lower.shape.aspect;
+    } else {
+      upper.w = lower.w * lower.shape.band / upper.shape.waist;
+      upper.h = upper.w / upper.shape.aspect;
+    }
+  }
   fit(shoes, waist*1.14, 50);
   const waistGap = upper && lower ? 6 : 0;
   // Preserve the ankle position when swapping long trousers for a skirt or shorts.
   const legSpace = shoes && lower?.cm ? Math.max(0, 198-lower.h) :
                    shoes && dress?.cm ? Math.max(0, 280-dress.h) : 0;
   const height = (upper?.h || 0) + (lower?.h || 0) + waistGap + legSpace + (shoes ? shoes.h+4 : 0);
-  const factor = Math.min(1, 382/height, mainWidth/(upper?.w || 1), mainWidth/((lower?.w || 1)*1.26));
+  // Allow for asymmetric sleeves and flares on either side of the waist.
+  const extent = (p, anchor) => p ? p.w * 2 * Math.max(anchor, 1-anchor) : 1;
+  const factor = Math.min(1, 382/height, mainWidth/extent(upper, upperCenter), mainWidth/extent(lower, lowerCenter));
   for (const p of [upper, lower, shoes]) {
     if (p) { p.w *= factor; p.h *= factor; }
   }
-  let y = (400-height*factor)/2;
-  if (upper) { place(upper, center, y, 3); y += upper.h + waistGap * factor; }
-  if (lower) { place(lower, center + (.5-lower.shape.bandCenter)*lower.w, y, 2); y += lower.h; }
+  let y = paired && shoes && lower.cm ? 391-height*factor : (400-height*factor)/2;
+  if (upper) { place(upper, center + (.5-upperCenter)*upper.w, y, 3); y += upper.h + waistGap * factor; }
+  if (lower) { place(lower, center + (.5-lowerCenter)*lower.w, y, 2); y += lower.h; }
   if (shoes) place(shoes, center, y+(4+legSpace)*factor, 1);
   if (!extras.length) return;
   const step = Math.min(172, 360 / extras.length);
