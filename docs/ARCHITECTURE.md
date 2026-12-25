@@ -23,18 +23,28 @@
   tool with no authentication; do not expose it to the internet.
 
 ## Data model
-`profiles` → `items` (name, category, color, season, notes, photo, thumb, cutout) and `person_photos`.
+`profiles` → `items` (name, category, color, season, notes, shot, focus, photo, thumb, cutout) and `person_photos`.
 `outfits` and `outfit_items` hold saved outfits (a named set of items; deleting an item removes it from outfits).
 `renders` holds try-on results: an outfit, a person photo, the garments used (`steps`), status and the result image.
 `jobs` is the work queue: kind (`cutout` today), item, status (`pending`, `running`, `done`, `failed`), error.
 Uploads are re-encoded: orientation fixed, longest side at most 2000 px, JPEG, plus a 480 px WebP thumbnail.
 
 ## Worker protocol
-The worker (`tools/worker`) polls `POST /api/worker/claim?kinds=cutout`. The server marks the job running and returns
-the job with a photo URL; the worker downloads it, does the work, and sends the result to
-`/api/worker/jobs/{id}/complete` (or `/fail`). A job claimed more than 10 minutes ago is handed out again, so
-closing the worker or shutting the desktop down never loses work. `/api/status` reports queue size and whether a
-worker has polled in the last 30 seconds; the web UI shows it.
+Automatic photos go to `POST /api/profiles/{pid}/imports`. The `imports` table holds temporary original and thumbnail names, job status, claim time and a JSON list of garment proposals. The worker submits a multipart manifest with one PNG per detected piece. The server validates the batch and rechecks the claim before publishing previews. Review, retry and discard are profile-scoped. Approval creates all checked items in a single transaction using independent copies and deletes the draft. Closing the dialog leaves drafts available after a reload.
+
+The desktop worker polls `POST /api/worker/claim?selection=1&kinds=analyze,cutout`
+and adds `,render` when try-on is loaded. A worker without `selection=1` receives only unselected flat lays.
+For manual cutouts, the response supplies the source URL, category, shot type and optional focus rectangle
+`[left, top, right, bottom]` in fractions of the oriented image. The worker sends a transparent PNG
+to the exact `complete_url` or reports a processing error to `fail_url`. Cutout URLs carry the claim timestamp.
+After 10 minutes the server can reassign an abandoned job and reject the previous worker's response.
+Updating photo type, category or focus replaces the job. A same-input retry keeps the last usable image.
+The server rechecks ownership of the job after PNG processing, before changing the file reference.
+The worker sends a heartbeat every 10 seconds during a job and reports successful timings. A capability is offline after 30 seconds without a claim or heartbeat. ETA sums expected durations for queued work and remaining time for active work. Initial estimates are 12 seconds for analysis, 5 for cutouts and 40 for renders. Subsequent timings use a moving average, reset on server restart. ETA is unavailable if a needed capability is offline.
+
+For try-on, an unselected worn photo uses the original in model mode. A selected item must have a successful
+cutout and uses flat-lay mode so the whole scene is never sent as the selected garment.
+Changing a render input marks affected cached renders stale.
 
 Try-on renders are a second job kind (`render`) stored in the `renders` table, which doubles as their queue.
 The server decides what to render: a dress, or a top (a jacket if there is no top) followed by bottoms. Shoes and

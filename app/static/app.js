@@ -1,6 +1,6 @@
 const $ = (s, r = document) => r.querySelector(s);
 const state = {
-  profiles: [], pid: null, meta: { categories: [], seasons: [], shots: [] }, view: "clothes", cat: "all",
+  profiles: [], pid: null, meta: { categories: [], seasons: [], shots: [] }, view: "studio", cat: "all",
   items: [], photos: [], outfits: [], build: null, editing: null, file: null, queue: [], busy: null,
 };
 
@@ -37,19 +37,35 @@ async function loadProfiles() {
   await loadContent();
 }
 
-async function loadContent() {
-  if (state.pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
-  if (state.view === "people") state.photos = await api(`/profiles/${state.pid}/people`);
-  else state.items = await api(`/profiles/${state.pid}/items`);
-  if (state.view === "outfits") state.outfits = await api(`/profiles/${state.pid}/outfits`);
+let requestId = 0;
+async function loadContent(freshItems) {
+  const request = ++requestId;
+  if (state.pid !== importProfile) refreshImports().catch(showImportError);
+  const { pid, view } = state;
+  if (pid == null) { state.items = []; state.photos = []; state.outfits = []; return render(); }
+  const base = `/profiles/${pid}/`;
+  const [data, outfits] = await Promise.all([
+    view === "people" ? api(base + "people") : freshItems || api(base + "items"),
+    view === "outfits" || view === "studio" ? api(base + "outfits") : null,
+  ]);
+  if (request !== requestId) return;
+  if (view === "people") state.photos = data;
+  else state.items = data;
+  if (outfits) state.outfits = outfits;
   render();
 }
 
 function render() {
   const view = state.view, clothes = view === "clothes";
   document.querySelectorAll("#views button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
-  const cats = ["all", ...state.meta.categories];
+  const studio = view === "studio";
+  $("main").hidden = studio;
+  $("#studio").hidden = !studio;
+  $("#add").hidden = studio || state.pid == null;
   $("#cats").hidden = !clothes;
+  updateGuide();
+  if (studio) return renderStudio();
+  const cats = ["all", ...state.meta.categories];
   $("#cats").replaceChildren(...cats.map(c => {
     const b = el("button", { textContent: c === "all" ? "All" : label(c), className: c === state.cat ? "on" : "" });
     b.onclick = () => { state.cat = c; render(); };
@@ -63,7 +79,7 @@ function render() {
     : clothes ? "No clothes here yet. Tap + or drop photos here."
     : view === "outfits" ? (state.items.length ? "No outfits yet. Tap + to put one together." : "Add some clothes first, then build outfits here.")
     : "No photos yet. Tap + or drop a full-body photo of yourself here.";
-  $("#add").hidden = state.pid == null;
+
   $("#grid").replaceChildren(...list.map(x => {
     if (view === "outfits") {
       const r = x.render, fresh = r && r.status === "done" && !r.stale && r.thumb_url;
@@ -76,38 +92,16 @@ function render() {
       card.onclick = () => openBuilder(x);
       return card;
     }
-    const img = el("img", { src: x.thumb_url, alt: x.name || "Photo of me", loading: "lazy" });
+    const img = el("img", { src: garmentURL(x), alt: x.name || "Photo of me", loading: "lazy" });
     const card = el("button", { className: "card", type: "button" }, img);
-    if (clothes) card.append(el("div", { className: "info" }, x.name, el("small", { textContent: [label(x.category), x.color].filter(Boolean).join(" · ") })));
+    if (clothes) {
+      if (x.cutout_url) img.className = "isolated";
+      card.append(el("div", { className: "info" }, x.name,
+        el("small", { textContent: [label(x.category), x.color, cutLabel(x)].filter(Boolean).join(" · ") })));
+    }
     card.onclick = () => clothes ? openItem(x) : openBig(x);
     return card;
   }));
-}
-
-// ----- flat lay: items placed like clothes laid out on the floor -----
-// Slot = [left, top, width, height] in percent of a 3:4 canvas.
-const SLOTS = {
-  top: [16, 3, 50, 38], outerwear: [50, 6, 46, 42], bottom: [22, 42, 46, 40],
-  "one-piece": [20, 4, 60, 68], shoes: [24, 83, 52, 15], accessory: [70, 52, 26, 26],
-};
-const SLOTS_DRESS = {
-  "one-piece": [14, 4, 56, 74], outerwear: [56, 6, 42, 44], accessory: [74, 30, 22, 18],
-  top: [72, 52, 26, 20], bottom: [72, 74, 26, 20], shoes: [24, 83, 52, 15],
-};
-function flatLay(items) {
-  const root = el("div", { className: "flat" });
-  if (!items.length) { root.append(el("p", { className: "hint", textContent: "Pick items below" })); return root; }
-  const slots = items.some(i => i.category === "one-piece") ? SLOTS_DRESS : SLOTS;
-  for (const [cat, [l, t, w, h]] of Object.entries(slots)) {
-    const group = items.filter(i => i.category === cat);
-    if (!group.length) continue;
-    const slot = el("div", { className: "slot" });
-    slot.style.cssText = `left:${l}%;top:${t}%;width:${w}%;height:${h}%`;
-    // Photos without a cutout yet keep their background; multiply hides a white one.
-    group.forEach(i => slot.append(el("img", { src: i.cutout_url || i.photo_url, alt: i.name, className: i.cutout_url ? "" : "raw" })));
-    root.append(slot);
-  }
-  return root;
 }
 
 // ----- outfit builder -----
@@ -128,7 +122,7 @@ function planRender(items) {
 const ALONGSIDE = ["shoes", "accessory"];
 const alongside = items => items.filter(i => ALONGSIDE.includes(i.category));
 function pieces(items, className) {
-  return el("div", { className }, ...items.map(i => el("img", { src: i.cutout_url || i.thumb_url, alt: i.name, title: i.name })));
+  return el("div", { className }, ...items.map(i => el("img", { src: garmentURL(i), alt: i.name, title: i.name })));
 }
 const sameIds = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 const renderBusy = r => !!r && ["pending", "running"].includes(r.status);
@@ -173,7 +167,7 @@ function renderBuilder() {
   const shown = state.items.filter(i => bd.cat === "all" || i.category === bd.cat);
   $("#outfit-picker").replaceChildren(...shown.map(i => {
     const b = el("button", { type: "button", className: "pick" + (bd.ids.includes(i.id) ? " on" : ""), title: i.name },
-      el("img", { src: i.thumb_url, alt: "" }), el("span", { textContent: i.name }));
+      el("img", { src: garmentURL(i), alt: "" }), el("span", { textContent: i.name }));
     b.onclick = () => {
       bd.ids = bd.ids.includes(i.id) ? bd.ids.filter(x => x !== i.id) : [...bd.ids, i.id];
       renderBuilder();
@@ -283,17 +277,38 @@ async function pollStatus() {
   try {
     const s = await api("/status");
     const waiting = s.pending + s.running;
-    const box = $("#status");
-    box.hidden = waiting === 0;
     state.workerOnline = s.worker_online;
-    box.textContent = !waiting ? "" : s.worker_online
-      ? `Desktop worker is busy (${waiting} left)…`
-      : `${waiting} task${waiting > 1 ? "s" : ""} waiting for the desktop worker, which is offline.`;
-    if (state.busy !== null && waiting !== state.busy && state.pid != null && !isOpen("#item-dlg") && !isOpen("#outfit-dlg")) await loadContent();
+    workerStatus(s);
+    refreshImports().catch(showImportError);
+    const active = i => ["pending", "running"].includes(i.cutout_status);
+    const editing = isOpen("#item-dlg") && state.editing;
+    const changed = state.busy !== null && waiting !== state.busy;
+    const pending = state.view !== "people" && state.items.some(active);
+    if (state.pid != null && !isOpen("#outfit-dlg") && (changed || pending || (editing && active(editing)))) {
+      const pid = state.pid, request = requestId;
+      const fresh = await api(`/profiles/${pid}/items`);
+      if (request !== requestId || state.pid !== pid) return;
+      if (editing && state.editing === editing && isOpen("#item-dlg")) {
+        const updated = fresh.find(i => i.id === editing.id);
+        if (updated) {
+          const f = $("#item-form");
+          if (!detailsChanged(f, editing) && detailsChanged(f, updated)) {
+            garmentDetails(f, updated, f.category.closest("label"));
+          }
+          state.editing = updated;
+          showCutStatus(updated);
+        }
+      }
+      const same = fresh.length === state.items.length && fresh.every((item, index) => {
+        const old = state.items[index];
+        return item.id === old.id && item.cutout_status === old.cutout_status && item.cutout_url === old.cutout_url && item.flatlay_url === old.flatlay_url;
+      });
+      if (!same || (changed && ["studio", "outfits"].includes(state.view))) await loadContent(fresh);
+    }
     state.busy = waiting;
-  } catch (e) { /* server restarting: try again next time */ }
+  } catch (e) { workerStatus(null); }
 }
-setInterval(pollStatus, 5000);
+setInterval(pollStatus, 2500);
 
 // ----- clothing dialog -----
 function bindPick(root, onFiles) {
@@ -303,41 +318,68 @@ function bindPick(root, onFiles) {
     if (files.length) onFiles(files);
   });
 }
-const SHOT_LABELS = { flat: "The item on its own", worn: "Worn by a person" };
 function fillSelect(sel, values, current, names, placeholder) {
   const opts = values.map(v => el("option", { value: v, textContent: names ? names[v] : label(v), selected: v === current }));
   if (placeholder) opts.unshift(el("option", { value: "", textContent: placeholder, disabled: true, selected: !current }));
   sel.replaceChildren(...opts);
 }
+function cutLabel(item) {
+  return { pending: "Queued", running: "Preparing…", failed: "Cutout failed · Edit" }[item.cutout_status] || "";
+}
+
+const source = $("#source");
+let previewURL = null;
+$("#item-form").category.onchange = () => showCutStatus(state.editing);
+
 function showCutStatus(item) {
   const note = $("#cut-status"), retry = $("#cut-retry"), cut = $("#cutout");
   cut.hidden = !(item && item.cutout_url);
-  if (item && item.cutout_url) cut.src = item.cutout_url;
+  const finish = $("#item-finish");
+  const revision = JSON.stringify([item?.cutout_url,item?.flatlay_url,item?.reconstruction_failed]);
+  if (finish.dataset.source !== revision) {
+    finish.dataset.source = revision;
+    finish.replaceChildren();
+    if (item?.cutout_url) finish.append(photoControls(item, cut));
+  }
   const text = !item ? "" : {
     pending: "Background removal is waiting for the desktop worker.",
-    running: "Background is being removed…",
+    running: "Preparing garment on the worker…",
     failed: "Background removal failed: " + item.cutout_error,
   }[item.cutout_status] || "";
   note.hidden = !text; note.textContent = text;
-  retry.hidden = !item || !["failed", "done"].includes(item.cutout_status);
+  const canEdit = item?.cutout_url && !["shoes","accessory"].includes(item.category);
+  retry.textContent = canEdit ? "Regenerate AI flat lay" : "Retry cutout";
+  $("#cut-only").hidden = !canEdit || ["pending","running"].includes(item.cutout_status);
+  retry.hidden = !item || !["failed", "done", "none"].includes(item.cutout_status);
+  if (detailsChanged($("#item-form"), item)) {
+    note.hidden = false;
+    note.textContent = "Saving updates the garment and requests a new flat lay.";
+    retry.textContent = "Save & regenerate AI flat lay";
+    retry.hidden = false;
+    $("#cut-only").hidden = true;
+  }
 }
 function openItem(item) {
   const dlg = $("#item-dlg"), f = $("#item-form");
+  dlg.scrollTop = 0;
   state.editing = item || null; state.file = null;
   $("#item-error").textContent = "";
   $("#item-title").textContent = item ? "Edit clothing" : "Add clothing";
   f.reset();
   // No default category: a forgotten default sends shoes or a watch to the try-on model as a "top".
-  fillSelect(f.category, state.meta.categories, item ? item.category : (state.cat !== "all" ? state.cat : ""), null, item ? null : "Choose a category…");
+  const initialCategory = state.view === "studio"
+    ? (sections[draft.section].length === 1 ? sections[draft.section][0] : draft.filter) : state.cat;
+  fillSelect(f.category, state.meta.categories, item ? item.category : (initialCategory !== "all" ? initialCategory : ""), null, item ? null : "Choose a category…");
+  garmentDetails(f, item || {}, f.category.closest("label"));
   fillSelect(f.season, state.meta.seasons, item ? item.season : "all");
-  fillSelect(f.shot, state.meta.shots, item ? item.shot : "flat", SHOT_LABELS);
   if (item) { f.name.value = item.name; f.color.value = item.color; f.notes.value = item.notes; }
   $("#pick").hidden = !!item;
   $("#fields").hidden = !item;
   $("#item-save").hidden = !item;
   $("#item-delete").hidden = !item;
   const pv = $("#preview");
-  pv.hidden = !item;
+  pv.hidden = source.hidden = !item;
+  delete $("#item-finish").dataset.source;
   pv.src = item ? item.photo_url : "";
   showCutStatus(item);
   const note = $("#queue-note");
@@ -348,9 +390,11 @@ function openItem(item) {
 function setFile(file) {
   state.file = file;
   const pv = $("#preview");
-  pv.src = URL.createObjectURL(file); pv.hidden = false;
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  pv.src = previewURL = URL.createObjectURL(file);
+  pv.hidden = source.hidden = false;
   $("#pick").hidden = true; $("#fields").hidden = false; $("#item-save").hidden = false;
-  $("#item-form").name.focus();
+  $("#item-form").category.focus({ preventScroll: true });
 }
 // Take the next photo from the queue, or close the dialog when there is none.
 function nextQueued() {
@@ -371,16 +415,23 @@ function addFiles(files) {
     $("#queue-note").textContent = `${state.queue.length} more photo${state.queue.length === 1 ? "" : "s"} waiting after this one.`;
     return;
   }
-  state.queue.push(...files);
-  nextQueued();
+  analyzeFiles(files);
 }
 bindPick($("#pick"), addFiles);
 $("#item-cancel").onclick = () => { state.queue = []; $("#item-dlg").close(); };
-$("#item-dlg").addEventListener("close", () => { state.queue = []; });
+$("#item-dlg").addEventListener("close", () => {
+  state.queue = [];
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = state.editing = state.file = null;
+  manualImport = null;
+  pollStatus();
+});
 $("#item-form").onsubmit = async e => {
   e.preventDefault();
   const f = e.target, btn = $("#item-save");
-  const data = { name: f.name.value, category: f.category.value, season: f.season.value, shot: f.shot.value, color: f.color.value, notes: f.notes.value };
+  const defaultName = [f.color.value.trim(), label(f.category.value)].filter(Boolean).join(" ");
+  const data = { ...detailValues(f), name: f.name.value.trim() || defaultName, category: f.category.value, season: f.season.value, color: f.color.value, notes: f.notes.value };
+  if (f.elements.finish) data.finish = f.elements.finish.value;
   btn.disabled = true; $("#item-error").textContent = "";
   try {
     if (state.editing) await api(`/items/${state.editing.id}`, jsonOpts("PATCH", data));
@@ -389,6 +440,11 @@ $("#item-form").onsubmit = async e => {
       Object.entries(data).forEach(([k, v]) => fd.append(k, v));
       fd.append("photo", state.file);
       await api(`/profiles/${state.pid}/items`, { method: "POST", body: fd });
+      await finishManual();
+      if (state.view === "studio") {
+        draft.section = Object.keys(sections).find(key => sections[key].includes(data.category)) || "Garments";
+        draft.filter = "all";
+      } else if (state.cat !== data.category) state.cat = "all";
     }
     state.file = null;
     await loadProfiles();
@@ -402,10 +458,21 @@ $("#item-delete").onclick = async () => {
   try { await api(`/items/${state.editing.id}`, { method: "DELETE" }); $("#item-dlg").close(); await loadProfiles(); }
   catch (err) { $("#item-error").textContent = err.message; }
 };
-$("#cut-retry").onclick = async () => {
+$("#cut-only").onclick = () => retryItem(false);
+$("#cut-retry").onclick = () => retryItem(true);
+async function retryItem(flatlay) {
   try {
-    state.editing = await api(`/items/${state.editing.id}/reprocess`, { method: "POST" });
-    showCutStatus(state.editing); $("#cutout").hidden = true;
+    if (detailsChanged($("#item-form"), state.editing)) {
+      $("#item-form").requestSubmit();
+      return;
+    }
+    const id = state.editing.id;
+    const reuse = flatlay && state.editing.cutout_url && !["shoes","accessory"].includes(state.editing.category);
+    const updated = await api(`/items/${id}/reprocess${reuse ? "?flatlay=1" : ""}`, { method: "POST" });
+    if (state.editing?.id !== id) return;
+    state.editing = updated;
+    showCutStatus(updated);
+    await loadContent();
     pollStatus();
   } catch (err) { $("#item-error").textContent = err.message; }
 };
@@ -496,17 +563,17 @@ window.addEventListener("drop", e => {
 $("#profile").onchange = e => { state.pid = Number(e.target.value); remember("profile", state.pid); loadContent(); };
 document.querySelectorAll("#views button").forEach(b => b.onclick = () => { state.view = b.dataset.view; loadContent(); });
 $("#add").onclick = () => {
-  if (state.view === "clothes") { state.queue = []; openItem(null); }
+  if (["studio", "clothes"].includes(state.view)) { state.queue = []; openItem(null); }
   else if (state.view === "outfits") openBuilder(null);
   else { $("#people-error").textContent = ""; $("#people-dlg").showModal(); }
 };
 $("#pick input:not([capture])").multiple = true;
 
-(async () => {
+window.addEventListener("DOMContentLoaded", async () => {
   try {
     state.meta = await api("/meta");
     await loadProfiles();
     await pollStatus();
     if (!state.profiles.length) $("#profiles-dlg").showModal();
-  } catch (err) { $("#empty").hidden = false; $("#empty").textContent = "Cannot reach the server: " + err.message; }
-})();
+  } catch (err) { $("main").hidden = false; $("#empty").hidden = false; $("#empty").textContent = "Cannot reach the server: " + err.message; }
+});

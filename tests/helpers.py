@@ -42,7 +42,7 @@ def png(w=300, h=200, mode="RGB"):
 def drain(base):
     """Fail every queued cutout and render job so a test starts with an empty queue."""
     while True:
-        s, job = call(base, "POST", "/api/worker/claim?kinds=cutout,render")
+        s, job = call(base, "POST", "/api/worker/claim?selection=1&kinds=cutout,render")
         if s == 204 or not isinstance(job, dict):
             return
         call(base, "POST", job["fail_url"], {"error": "drained by test"})

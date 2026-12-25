@@ -1,6 +1,6 @@
 .git
 .github
-tools
+tools/*
 tests
 docs
 data
@@ -8,3 +8,11 @@ __pycache__
 .pytest_cache
 *.md
 .env
+!tools/worker
+tools/worker/*
+!tools/worker/worker.py
+!tools/worker/analysis_engine.py
+!tools/worker/reconstruct.py
+!tools/worker/setup.bat
+!tools/worker/run.bat
+!tools/worker/README.md

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 204">
+ <defs>
+  <linearGradient id="hair" x2=".2" y2="1"><stop stop-color="#452835"/><stop offset=".25" stop-color="#945440"/><stop offset=".48" stop-color="#502c2e"/><stop offset="1" stop-color="#321c2a"/></linearGradient>
+  <linearGradient id="shirt" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#ccdcf3"/></linearGradient>
+ </defs>
+ <path fill="url(#hair)" stroke="#321f2a" stroke-width="2" d="M17 204Q30 155 26 75C19-18 134-21 134 68Q130 158 147 204"/>
+ <path fill="#ffdccd" d="M13 204L34 142H125L148 204"/>
+ <path fill="url(#shirt)" stroke="#adbcd7" d="M23 204L28 188L6 179Q20 118 46 115L80 108L115 115Q139 117 154 179L132 188L136 204"/>
+ <path fill="#ffdbca" d="M68 87L65 110L53 114Q78 141 107 114L94 110L92 87"/>
+ <path fill="#e69f92" d="M67 98L94 92L93 105L67 112"/>
+ <path fill="#ffe5d9" d="M36 58Q34 95 78 106Q119 97 123 61L101 26L57 23Z"/>
+ <path fill="url(#hair)" d="M27 81Q24 12 74 9Q132 3 133 80Q74 58 65 29Q59 56 33 72L55 43Q40 73 43 114T36 204H27Q37 160 27 81M121 60Q108 115 121 204H132Q124 138 127 66"/>
+ <path fill="none" stroke="#dc946a" stroke-width="2" opacity=".55" d="M37 39Q47 21 63 20M73 19Q99 19 115 39M33 87Q42 145 32 195M121 81Q117 157 126 197"/>
+ <g id="eye">
+  <path fill="#fff" d="M48 68Q58 54 70 68Q63 86 48 68"/>
+  <ellipse cx="60" cy="68" rx="7" ry="9" fill="#50303a"/>
+  <path fill="#bc7954" d="M55 71Q61 75 65 70Q62 80 55 71"/>
+  <circle cx="58" cy="65" r="2.6" fill="white"/>
+  <path fill="#3b242d" d="M45 61L50 63Q62 55 71 67Q60 60 49 69Z"/>
+  <path d="M50 54Q59 50 67 54" fill="none" stroke="#965a48"/>
+  <ellipse cx="54" cy="81" rx="9" ry="4" fill="#fc9689" opacity=".42"/>
+ </g>
+ <use href="#eye" transform="translate(160) scale(-1 1)"/>
+ <path d="M74 89Q80 94 86 89" stroke="#b8605b" fill="none" stroke-linecap="round" stroke-width="1.6"/>
+ <path stroke="#b7c8df" fill="none" d="M50 115Q80 149 110 115M25 154L30 188M135 154L130 188"/>
+</svg>

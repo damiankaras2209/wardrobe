@@ -108,6 +108,40 @@ MIGRATIONS = [
     """,
     # FASHN: "if original garments are not removed properly, turn segmentation_free off" (we call it masked).
     "ALTER TABLE renders ADD COLUMN masked INTEGER NOT NULL DEFAULT 0;",
+    # Normalized rectangle [left, top, right, bottom] on the oriented original.
+    """
+    ALTER TABLE items ADD COLUMN focus TEXT;
+    INSERT INTO jobs(kind, item_id)
+        SELECT 'cutout', id FROM items WHERE shot = 'worn' AND cutout IS NULL
+        AND NOT EXISTS (SELECT 1 FROM jobs WHERE item_id = items.id AND kind = 'cutout');
+    """,
+    """
+    CREATE TABLE imports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        photo TEXT NOT NULL, thumb TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', claimed_at REAL,
+        error TEXT NOT NULL DEFAULT '', parts TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX imports_profile ON imports(profile_id);
+    CREATE INDEX imports_status ON imports(status);
+    """,
+    # Existing wardrobes retain the exact look chosen before catalog editing.
+    "ALTER TABLE items ADD COLUMN finish TEXT NOT NULL DEFAULT 'original';",
+    """
+    ALTER TABLE items ADD COLUMN flatlay TEXT;
+    ALTER TABLE items ADD COLUMN reconstruction_failed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE imports ADD COLUMN last_ping REAL;
+    ALTER TABLE jobs ADD COLUMN last_ping REAL;
+    """,
+    """
+    ALTER TABLE items ADD COLUMN garment_type TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN garment_length TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN pattern TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN length_cm REAL;
+    ALTER TABLE jobs ADD COLUMN reuse_cutout INTEGER NOT NULL DEFAULT 0;
+    """,
+    "ALTER TABLE items ADD COLUMN review_proportions INTEGER NOT NULL DEFAULT 0;",
 ]
 
 

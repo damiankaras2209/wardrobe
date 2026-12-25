@@ -46,6 +46,11 @@ def save_cutout(data: bytes, dest_dir: Path) -> str:
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
         raise ValueError("The result is not a readable image.") from e
     img = img.convert("RGBA")
+    lo, hi = img.getchannel("A").getextrema()
+    if hi < 64 or lo > 240:
+        raise ValueError("No usable cutout. Select the garment or change the photo type.")
+    # Fully transparent pixels should not retain background or face data.
+    img.paste((0, 0, 0, 0), mask=img.getchannel("A").point(lambda x: 255 if x == 0 else 0))
     img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
     dest_dir.mkdir(parents=True, exist_ok=True)
     name = f"{uuid.uuid4().hex}_cut.png"

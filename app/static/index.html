@@ -8,18 +8,73 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="studio.css">
 </head>
 <body>
 <header>
+  <div class="sky"></div>
+  <img class="guide" src="guide.svg" alt="">
+  <div class="bubble"><strong id="hello">Welcome</strong><span id="advice" aria-live="polite"></span></div>
+  <div class="day">
+    <div><small id="date"></small><time id="clock"></time></div>
+    <button id="weather">Set city</button>
+  </div>
+  <div class="account">
   <select id="profile" aria-label="Profile"></select>
   <button id="manage" class="ghost" title="Manage profiles" aria-label="Manage profiles">⚙</button>
-</header>
-<div id="status" role="status" hidden></div>
+  </div>
+
 <nav id="views">
-  <button data-view="clothes" class="on">Clothes</button>
+  <button data-view="studio" class="on">Styling</button>
+  <button data-view="clothes">Clothes</button>
   <button data-view="outfits">Outfits</button>
   <button data-view="people">Photos of me</button>
 </nav>
+</header>
+<div id="worker-bar">
+  <span id="status" role="status">Connecting to worker…</span>
+  <a id="worker-download" href="/worker.zip" download hidden>Download matching worker</a>
+  <button id="review-open" hidden></button>
+</div>
+<dialog id="review">
+  <div class="bar"><h2>Review photos</h2><button class="ghost" id="review-close">Close</button></div>
+  <div id="transfer" role="status"></div>
+  <div id="batches"></div>
+</dialog>
+<section id="studio" hidden>
+  <section class="panel outfit">
+    <div class="bar"><h2>Look</h2><button class="plain" id="reset">Clear</button></div>
+    <div id="composition"></div>
+    <input id="look-name" placeholder="Look name" maxlength="120" aria-label="Look name">
+    <button id="save-look">♡ &nbsp; Save Look</button>
+    <button id="suggest" class="plain">✧ &nbsp; Get Outfit Suggestions</button>
+    <small id="feedback" role="status"></small>
+  </section>
+  <section class="panel closet">
+    <div class="bar"><h2>Closet</h2><button id="upload">＋ Add item</button></div>
+    <nav id="sections" aria-label="Closet sections"></nav>
+    <div class="browse">
+      <nav id="filters" aria-label="Filter by category"></nav>
+      <div id="rail"></div>
+    </div>
+  </section>
+  <section class="panel saved">
+    <div class="bar"><h2>Saved looks</h2><small id="total"></small></div>
+    <div id="favorites"></div>
+  </section>
+</section>
+<dialog id="location">
+  <form id="city-form">
+    <h2>Local weather</h2>
+    <label>City<input id="city" maxlength="100" required placeholder="e.g. Warsaw"></label>
+    <p class="hint">Open-Meteo receives the city and its coordinates for the forecast. This browser remembers your choice.</p>
+    <p class="error" id="city-error" role="alert"></p>
+    <div class="row"><button type="button" class="plain" id="forget">Turn off</button>
+    <button type="button" class="ghost" id="dismiss">Close</button><button>Search</button></div>
+    <div id="matches"></div>
+    <a href="https://open-meteo.com/">Weather by Open-Meteo</a>
+  </form>
+</dialog>
 <nav id="cats"></nav>
 <main>
   <p id="empty" hidden></p>
@@ -31,26 +86,31 @@
 <dialog id="item-dlg">
   <form method="dialog" id="item-form">
     <h2 id="item-title">Add clothing</h2>
-    <div id="pick">
-      <div class="row">
-        <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
-        <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+    <div id="item-media">
+      <div id="pick">
+        <div class="row">
+          <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn">🖼 Choose file<input type="file" accept="image/*" hidden></label>
+        </div>
+        <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
       </div>
-      <p class="hint">Or drag and drop photos onto this page.</p>
+      <p id="queue-note" class="hint" hidden></p>
+      <div id="imgs">
+        <div id="source" hidden>
+          <img id="preview" alt="Original photo" draggable="false" hidden>
+        </div>
+        <img id="cutout" alt="Background removed" hidden>
+      </div>
+      <div id="item-finish"></div>
+      <p id="cut-status" role="status" class="hint" hidden></p>
+      <button type="button" id="cut-only" class="ghost" hidden>Redo cutout</button>
+      <button type="button" id="cut-retry" class="ghost" hidden>Retry cutout</button>
     </div>
-    <p id="queue-note" class="hint" hidden></p>
-    <div id="imgs">
-      <img id="preview" alt="" hidden>
-      <img id="cutout" alt="Background removed" hidden>
-    </div>
-    <p id="cut-status" class="hint" hidden></p>
-    <button type="button" id="cut-retry" class="ghost" hidden>Remove background again</button>
     <div id="fields">
-      <label>Name<input name="name" required maxlength="120" placeholder="e.g. Blue Oxford shirt"></label>
       <label>Category<select name="category" required></select></label>
+      <label>Name<input name="name" maxlength="120" placeholder="Defaults to category and color"></label>
       <label>Color<input name="color" maxlength="40"></label>
       <label>Season<select name="season"></select></label>
-      <label>Photo shows<select name="shot"></select></label>
       <label>Notes<textarea name="notes" rows="2" maxlength="1000"></textarea></label>
     </div>
     <p class="error" id="item-error" role="alert"></p>
@@ -101,7 +161,7 @@
     <label class="btn">📷 Take photo<input type="file" accept="image/*" capture="environment" hidden></label>
     <label class="btn">🖼 Choose file<input type="file" accept="image/*" multiple hidden></label>
   </div>
-  <p class="hint">Or drag and drop photos onto this page.</p>
+  <p class="hint">Each photo is analyzed locally by the desktop worker. Review the detected pieces before saving.</p>
   <p class="error" id="people-error" role="alert"></p>
   <div class="row end"><button type="button" id="people-cancel" class="ghost">Close</button></div>
 </dialog>
@@ -118,6 +178,35 @@
 </dialog>
 
 <dialog id="view-dlg"><img id="big" alt=""><div class="row end"><button type="button" id="view-close" class="ghost">Close</button></div></dialog>
+<dialog id="catalog" aria-labelledby="catalog-title">
+  <div class="bar"><h2 id="catalog-title">Product photo</h2>
+    <button id="catalog-close" class="ghost" type="button">Close</button>
+  </div>
+  <div class="comparison">
+    <figure><figcaption>Original</figcaption><img id="before-photo" alt="Unretouched garment"></figure>
+    <figure><figcaption id="finish-caption"></figcaption><img id="after-photo" alt="Selected finish"></figure>
+  </div>
+  <div id="catalog-choice"></div>
+  <p id="catalog-note" role="status"></p>
+  <div class="exports">
+    <a id="product-download" download>Store photo · 1200 × 1500</a>
+    <a id="transparent-download" download>Transparent PNG</a>
+    <button id="apply-finish" type="button">Use finish</button>
+  </div>
+</dialog>
+<dialog id="zoom" aria-label="Picture zoom">
+  <div id="zoom-area"></div>
+  <div class="zoom-tools">
+    <button id="smaller" aria-label="Zoom out">−</button>
+    <button id="actual" aria-label="Reset zoom">100%</button>
+    <button id="larger" aria-label="Zoom in">+</button>
+    <button id="zoom-close">Close</button>
+  </div>
+</dialog>
 <script src="app.js"></script>
+<script src="pictures.js"></script>
+<script src="catalog.js"></script>
+<script src="studio.js"></script>
+<script src="imports.js"></script>
 </body>
 </html>
