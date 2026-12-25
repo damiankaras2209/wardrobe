@@ -128,11 +128,15 @@ def serve(mode):
     output = sys.stdout
     sys.stdout = sys.stderr
     import torch
-    from diffusers import Flux2KleinPipeline
+    from diffusers import Flux2KleinPipeline, __version__ as diffusers_version
+    from packaging.version import Version
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Reconstruction requires a CUDA GPU with bfloat16 support.")
-    pipe = Flux2KleinPipeline.from_pretrained(MODEL, torch_dtype=torch.bfloat16,
-                                               local_files_only=mode != "install")
+    # Diffusers prior to 0.40 ignores dtype and would load the weights in float32.
+    precision_key = "dtype" if Version(diffusers_version).release >= (0, 40) else "torch_dtype"
+    pipe = Flux2KleinPipeline.from_pretrained(
+        MODEL, local_files_only=mode != "install", **{precision_key: torch.bfloat16}
+    )
     if mode == "install":
         del pipe
         load_reader(True)

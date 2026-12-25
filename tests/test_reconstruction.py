@@ -1,6 +1,7 @@
 import io
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from tools.worker import reconstruct, worker
@@ -106,23 +107,26 @@ def test_reject_person_and_skip_shoes():
     assert files == {"top_failed": b"1"}
 
 
-def test_persistent_local_editor_protocol(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version, keyword", [("0.39.0", "torch_dtype"), ("0.40.0", "dtype")])
+def test_persistent_local_editor_protocol(tmp_path, monkeypatch, version, keyword):
     import os
     import sys
     # Exercise the actual subprocess, pipes and full-sized PNG transport without downloading weights.
     (tmp_path / "torch.py").write_text("""
 from types import SimpleNamespace
 cuda = SimpleNamespace(is_available=lambda: True, is_bf16_supported=lambda: True, empty_cache=lambda: None)
-bfloat16 = None
+bfloat16 = "bf16"
 def Generator(device):
     return SimpleNamespace(seed=lambda: None)
 """)
-    (tmp_path / "diffusers.py").write_text("""
+    (tmp_path / "diffusers.py").write_text(f"""
+__version__ = "{version}"
 from types import SimpleNamespace
 class Flux2KleinPipeline:
     vae = None
     @classmethod
-    def from_pretrained(cls, name, torch_dtype, local_files_only):
+    def from_pretrained(cls, name, *, {keyword}, local_files_only):
+        assert {keyword} == "bf16"
         assert local_files_only and name.endswith('klein-4B')
         return cls()
     def enable_sequential_cpu_offload(self):
